@@ -13,10 +13,14 @@ namespace mealkit::audio {
 class Engine;
 }
 
-// Event → feedback table (docs/CODING_MODEL.md "Attaching sound, effects, and shake to simulation events"): game feel as data.
-// One row of assets/feedback.table = event kind (MEALKIT_ENUM value name of the game event type) → sound + screen shake + flash + hitstop.
-// The game just calls ctx.feedback.trigger(event, localPlayer) per tick event, and the table decides what happens (editor [Feedback] panel).
-// It's all view side: hitstop only freezes the screen while the simulation keeps running (lockstep). The table is outside the content hash, so edits during play show immediately.
+// Event → feedback (docs/CODING_MODEL.md "Attaching sound, effects, and shake to simulation events"): game feel as data.
+// assets/game.feedback ("@format feedback 1"), one block per reaction:
+//   reaction Push                 ← event kind (MEALKIT_ENUM value name of the game event type), or "Push.local": another reaction to Push
+//     sound push                  ← Reaction fields, one per line
+//     shake 0.12
+//   reaction Footstep             ← a name animation and cutscene events play (Player::play)
+// The game just calls ctx.feedback.trigger(event, localPlayer) per tick event, and the file decides what happens (editor [Feedback] panel).
+// It's all view side: hitstop only freezes the screen while the simulation keeps running (lockstep). The file is outside the content hash, so edits during play show immediately.
 namespace mealkit::feedback {
 
 // One feedback row. Field descriptions are editor text, so English (Korean in engine/res/strings/ko.txt)
@@ -76,7 +80,13 @@ MEALKIT_STRUCT(Effect) {
 };
 inline constexpr const char* kEffectFolder = "effects"; // relative to assets, files are <name>.fx
 
-inline constexpr const char* kFeedbackTable = "feedback.table"; // relative to assets
+inline constexpr const char* kFeedbackFile = "game.feedback"; // relative to assets
+
+// Reads a feedback file's text: reaction names and values in file order. Problems (format, unknown fields, bad values) go to errors.
+bool readFeedback(std::string_view source, const std::string& path, std::vector<std::string>& names, std::vector<Reaction>& reactions,
+                  std::vector<std::string>& errors);
+// The file text for these reactions (fields equal to the default are left out)
+std::string writeFeedback(const std::vector<std::string>& names, const std::vector<Reaction>& reactions);
 
 class Player {
 public:
@@ -123,7 +133,7 @@ public:
     // Accessibility (player settings): shake/flash scale 0..1, hitstop on/off. The table stays the same; only results are multiplied
     void setAccessibility(f32 shakeScale, f32 flashScale, bool hitStop);
 
-    void reload(); // reread the table now (after the editor saves)
+    void reload(); // reread the file now (after the editor saves)
     const std::vector<std::string>& rowIds() const;
 
 private:

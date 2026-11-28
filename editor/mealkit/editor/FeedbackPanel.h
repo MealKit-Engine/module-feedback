@@ -25,6 +25,8 @@ public:
     void drawEffects(feedback::Player* player, Vec3 previewAt); // [Data] page
     bool canStepEffect(bool back) const { return m_effectUndo.canStep(back); }
     void stepEffect(bool back);
+    void selectEffect(const std::string& name) { loadEffect(name); } // asset browser double-click on effects/<name>.fx
+    void reload() { load(); } // game.feedback was saved elsewhere (the [Text] window)
 
 private:
     void load();

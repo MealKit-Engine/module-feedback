@@ -4,7 +4,6 @@
 #include "mealkit/audio/Audio.h"
 #endif
 #include "mealkit/core/Log.h"
-#include "mealkit/data/Tables.h"
 #include "mealkit/core/Random.h"
 #include "mealkit/core/TextFormat.h"
 #include "mealkit/platform/Paths.h"
@@ -146,7 +145,13 @@ std::string kindName(reflect::View event) {
 
 struct Player::Impl {
     audio::Engine* audio = nullptr; // null: rows' sounds are skipped
-    sim::Table<Reaction> table;
+    std::vector<std::string> ids; // reaction names (file order)
+    std::vector<Reaction> table;
+    u32 find(const std::string& name) const {
+        for (u32 i = 0; i < ids.size(); ++i)
+            if (ids[i] == name) return i;
+        return kNoRow;
+    }
     std::string tablePath;
     unsigned long long tableTime = 0;
     f64 tableCheck = 0.0;
@@ -246,20 +251,25 @@ struct Player::Impl {
     explicit Impl(audio::Engine* a) : audio(a) {}
 
     void load() {
-        tablePath = findAsset(std::string("assets/") + kFeedbackTable);
+        tablePath = findAsset(std::string("assets/") + kFeedbackFile);
         tableTime = tablePath.empty() ? 0 : fileWriteTime(tablePath);
-        table = {};
-        if (!tablePath.empty()) data::loadTable(table, kFeedbackTable);
+        ids.clear();
+        table.clear();
+        std::string source;
+        if (tablePath.empty() || !readTextFile(tablePath, source)) return;
+        std::vector<std::string> errors;
+        readFeedback(source, tablePath, ids, table, errors);
+        for (const std::string& e : errors) MEALKIT_WARN("Feedback: %s", e.c_str());
     }
 
     void poll() {
         if (time < tableCheck) return;
         tableCheck = time + kTableCheckSeconds;
-        const std::string path = findAsset(std::string("assets/") + kFeedbackTable);
+        const std::string path = findAsset(std::string("assets/") + kFeedbackFile);
         const unsigned long long t = path.empty() ? 0 : fileWriteTime(path);
         if (path != tablePath || t != tableTime) {
             load();
-            MEALKIT_INFO("Feedback: %u reaction(s) from %s", table.size(), path.empty() ? "(no feedback.table)" : path.c_str());
+            MEALKIT_INFO("Feedback: %u reaction(s) from %s", static_cast<u32>(table.size()), path.empty() ? "(no game.feedback)" : path.c_str());
         }
     }
 
@@ -317,7 +327,7 @@ void Player::trigger(reflect::View event, u8 localPlayer) {
     const std::string kind = kindName(event);
     if (kind.empty()) return;
     for (u32 row = 0; row < m->table.size(); ++row) {
-        const std::string& id = m->table.id(row);
+        const std::string& id = m->ids[row];
         if (id != kind && !(id.size() > kind.size() && id.compare(0, kind.size(), kind) == 0 && id[kind.size()] == '.'))
             continue;
         const Reaction& r = m->table[row];
@@ -340,7 +350,7 @@ void Player::trigger(reflect::View event, u8 localPlayer) {
 }
 
 void Player::play(const std::string& kind, Vec3 position) {
-    const u32 row = m->table.find(kind);
+    const u32 row = m->find(kind);
     if (row == kNoRow) return;
     const Reaction& r = m->table[row];
     m->fire(r, 1.0f, !r.positionFrom.empty(), position, r.strengthFull);
@@ -470,6 +480,49 @@ void Player::reload() {
     for (LoadedEffect& e : m->effects) m->loadEffect(e);
 }
 
-const std::vector<std::string>& Player::rowIds() const { return m->table.ids; }
+const std::vector<std::string>& Player::rowIds() const { return m->ids; }
+
+bool readFeedback(std::string_view source, const std::string& path, std::vector<std::string>& names, std::vector<Reaction>& reactions,
+                  std::vector<std::string>& errors) {
+    names.clear();
+    reactions.clear();
+    std::vector<text::Block> blocks;
+    const size_t before = errors.size();
+    text::readBlocks(source, text::kFeedback, path, "reaction", blocks, errors);
+    for (const text::Block& b : blocks) {
+        if (!b.args.empty()) errors.push_back(path + "(" + std::to_string(b.line) + "): unexpected \"" + b.args + "\" after the reaction name");
+        Reaction r;
+        std::string warnings;
+        reflect::fromText(reflect::typeOf<Reaction>(), &r, b.fields, &warnings);
+        size_t start = 0;
+        while (start < warnings.size()) {
+            const size_t end = warnings.find('\n', start);
+            const std::string w = warnings.substr(start, end == std::string::npos ? std::string::npos : end - start);
+            if (!w.empty()) errors.push_back(path + "(" + std::to_string(b.line) + "): " + b.name + ": " + w);
+            start = end == std::string::npos ? warnings.size() : end + 1;
+        }
+        names.push_back(b.name);
+        reactions.push_back(r);
+    }
+    return errors.size() == before;
+}
+
+std::string writeFeedback(const std::vector<std::string>& names, const std::vector<Reaction>& reactions) {
+    std::vector<text::Block> blocks;
+    reflect::TextFields defaults;
+    const Reaction base;
+    reflect::toText(reflect::typeOf<Reaction>(), &base, defaults);
+    for (size_t i = 0; i < names.size() && i < reactions.size(); ++i) {
+        text::Block b;
+        b.name = names[i];
+        reflect::TextFields all;
+        reflect::toText(reflect::typeOf<Reaction>(), &reactions[i], all);
+        for (size_t f = 0; f < all.size(); ++f)
+            if (f >= defaults.size() || all[f] != defaults[f]) b.fields.push_back(all[f]);
+        blocks.push_back(std::move(b));
+    }
+    return text::writeBlocks(blocks, text::kFeedback, "reaction",
+                             "Game feel: what each game event does (editor [Feedback] panel). One block per reaction, fields from feedback::Reaction.");
+}
 
 } // namespace mealkit::feedback

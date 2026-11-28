@@ -3,11 +3,11 @@
 @format module 1
 type engine
 name feedback
-version 0.1.6
+version 0.2.0
 engine 0.9
 kind view
 layer framework
-requires data 0.1 render 0.4
+requires render 0.4
 optional audio 0.1
 tags feedback
 summary Tick event feedback (sound, shake, flash, freeze, particles)
