@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mealkit/editor/Panel.h"
 #include "mealkit/core/Reflect.h"
 #include "mealkit/data/Tables.h"
 #include "mealkit/editor/UndoStack.h"
@@ -13,20 +14,20 @@
 // Edits are saved after 0.3 s and the game's feedback::Player rereads the file so they show immediately during play. [Preview] fires one right now.
 namespace mealkit::editor {
 
-class FeedbackPanel {
+class FeedbackPanel : public FeedbackApi {
 public:
-    void setProjectDirectory(const std::string& directory);
+    void setProjectDirectory(const std::string& directory) override;
     // Game event type (GameModule::eventType, nullptr before unloading the DLL)
-    void setEventType(const reflect::TypeInfo* type) { m_eventType = type; }
-    void update(f64 dt); // autosave, every frame
-    void drawContent(feedback::Player* player, Vec3 previewAt);
-    bool canStep(bool back) const { return m_undo.canStep(back); } // reactions; effect files autosave without undo
-    void step(bool back);
-    void drawEffects(feedback::Player* player, Vec3 previewAt); // [Data] page
-    bool canStepEffect(bool back) const { return m_effectUndo.canStep(back); }
-    void stepEffect(bool back);
-    void selectEffect(const std::string& name) { loadEffect(name); } // asset browser double-click on effects/<name>.fx
-    void reload() { load(); } // game.feedback was saved elsewhere (the [Text] window)
+    void setEventType(const reflect::TypeInfo* type) override { m_eventType = type; }
+    void update(f64 dt) override; // autosave, every frame
+    void drawContent(feedback::Player* player, Vec3 previewAt) override;
+    bool canStep(bool back) const override { return m_undo.canStep(back); } // reactions; effect files autosave without undo
+    void step(bool back) override;
+    void drawEffects(feedback::Player* player, Vec3 previewAt) override; // [Data] page
+    bool canStepEffect(bool back) const override { return m_effectUndo.canStep(back); }
+    void stepEffect(bool back) override;
+    void selectEffect(const std::string& name) override { loadEffect(name); } // asset browser double-click on effects/<name>.fx
+    void reload() override { load(); } // game.feedback was saved elsewhere (the [Text] window)
 
 private:
     void load();

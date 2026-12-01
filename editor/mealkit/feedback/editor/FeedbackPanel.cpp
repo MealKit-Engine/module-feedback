@@ -1,4 +1,4 @@
-#include "mealkit/editor/FeedbackPanel.h"
+#include "mealkit/feedback/editor/FeedbackPanel.h"
 
 #include "mealkit/editor/FieldEditor.h"
 #include "mealkit/editor/Strings.h"
