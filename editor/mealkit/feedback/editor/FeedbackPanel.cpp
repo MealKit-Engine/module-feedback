@@ -201,7 +201,7 @@ void FeedbackPanel::drawContent(feedback::Player* player, Vec3 previewAt) {
         if (std::find(kinds.begin(), kinds.end(), kindOf(id)) == kinds.end()) kinds.push_back(kindOf(id));
     if (m_selectedKind.empty() && !kinds.empty()) m_selectedKind = kinds[0];
 
-    ImGui::BeginChild("##kinds", ImVec2(160.0f, 0.0f), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##kinds", ImVec2(ImGui::GetFontSize() * 12.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX); // drag the right edge to widen
     if (!m_eventType) ImGui::TextDisabled("%s", tr("Event type appears when the game code is loaded (EventType)."));
     for (const std::string& k : kinds) {
         u32 rows = 0;
