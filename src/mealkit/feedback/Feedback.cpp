@@ -394,7 +394,7 @@ void Player::addParticles(render::DrawList& out) const {
         p.size = fx.sizeStart + (fx.sizeEnd - fx.sizeStart) * t;
         p.color = mixColor(fx.colorStart, fx.colorEnd, t);
         p.rotation = s.rotation;
-        p.flags = fx.additive ? render::kParticleAdditive : 0u;
+        p.flags = (fx.additive ? render::kParticleAdditive : 0u) | render::particleSoftFlags(fx.softDepth);
         p.softness = fx.softness;
         particles.push_back(p);
     }
