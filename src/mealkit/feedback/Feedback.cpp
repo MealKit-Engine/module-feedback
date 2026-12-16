@@ -144,6 +144,7 @@ std::string kindName(reflect::View event) {
 } // namespace
 
 struct Player::Impl {
+    Listener listener;
     audio::Engine* audio = nullptr; // null: rows' sounds are skipped
     std::vector<std::string> ids; // reaction names (file order)
     std::vector<Reaction> table;
@@ -327,6 +328,11 @@ void Player::trigger(reflect::View event, u8 localPlayer) {
     if (!event.type || !event.data) return;
     const std::string kind = kindName(event);
     if (kind.empty()) return;
+    if (m->listener) {
+        f32 who = -1.0f;
+        readFloat(event, "player", who);
+        m->listener(kind, static_cast<int>(who));
+    }
     for (u32 row = 0; row < m->table.size(); ++row) {
         const std::string& id = m->ids[row];
         if (id != kind && !(id.size() > kind.size() && id.compare(0, kind.size(), kind) == 0 && id[kind.size()] == '.'))
@@ -349,6 +355,8 @@ void Player::trigger(reflect::View event, u8 localPlayer) {
         m->fire(r, strength, positioned, position, raw, hasTarget ? &target : nullptr);
     }
 }
+
+void Player::setListener(Listener listener) { m->listener = std::move(listener); }
 
 void Player::play(const std::string& kind, Vec3 position) {
     const u32 row = m->find(kind);

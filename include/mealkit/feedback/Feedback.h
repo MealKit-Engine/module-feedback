@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mealkit::audio {
@@ -103,6 +105,10 @@ public:
     void trigger(const E& event, u8 localPlayer) {
         trigger({&reflect::typeOf<E>(), &event}, localPlayer);
     }
+    // Hears every tick event that reaches trigger, whether or not a row matches (view side: scripts, debug overlays). kind: the event's kind name,
+    // player: the event's "player" field, -1 if it has none. Called before the rows react; a listener may call play/playEffect, not trigger
+    using Listener = std::function<void(std::string_view kind, int player)>;
+    void setListener(Listener listener);
     // By row name (strength 1): animation events (asset::updateAnim) and the editor [Feedback] panel preview (position = camera focus)
     void play(const std::string& kind, Vec3 position);
     void preview(const std::string& kind, Vec3 position) { play(kind, position); }
