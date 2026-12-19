@@ -56,6 +56,12 @@ struct DecalMark {
     u32 color = 0xFFFFFFFF; // sRGB RGBA8, straight alpha
     std::string image;
 };
+struct ShockMark {
+    f64 start = 0.0;
+    f32 seconds = 0.0f, radius = 6.0f, strength = 0.03f, width = 0.35f;
+    Vec3 position;
+};
+constexpr size_t kMaxShockwaves = 8; // the oldest goes first (the renderer takes up to render::kMaxDistortionsPerFrame)
 constexpr size_t kMaxDecals = 128; // the oldest goes first (the renderer takes up to render::kMaxDecalsPerFrame)
 
 struct PostKick {
@@ -175,6 +181,8 @@ struct Player::Impl {
     std::vector<Flash> flashes;
     std::vector<EventLight> lights;
     std::vector<DecalMark> decals;
+    std::vector<ShockMark> shocks;
+    std::vector<render::Distortion> shockScratch; // addDistortions: reused each frame
     Player::TextureResolver resolveTexture;
     std::vector<render::Decal> decalScratch; // addDecals: reused each frame
     std::vector<PostKick> kicks;
@@ -294,6 +302,17 @@ struct Player::Impl {
             if (lights.size() >= kMaxEventLights) lights.erase(lights.begin());
             lights.push_back({time, r.lightSeconds, r.lightRange, position + r.lightOffset, linearColor(r.lightColor) * (r.light * strength)});
         }
+        if (r.shockwave > 0.0f && r.shockwaveSeconds > 0.0f && r.shockwaveRadius > 0.0f && positioned) {
+            if (shocks.size() >= kMaxShockwaves) shocks.erase(shocks.begin());
+            ShockMark s;
+            s.start = time;
+            s.seconds = r.shockwaveSeconds;
+            s.radius = r.shockwaveRadius;
+            s.strength = r.shockwave * strength;
+            s.width = r.shockwaveWidth;
+            s.position = position;
+            shocks.push_back(s);
+        }
         if (!r.decal.empty() && r.decalSeconds > 0.0f && r.decalSize > 0.0f && positioned) {
             if (decals.size() >= kMaxDecals) decals.erase(decals.begin());
             DecalMark d;
@@ -400,6 +419,7 @@ void Player::update(f64 dt) {
     std::erase_if(m->flashes, [&](const Flash& f) { return m->time - f.start >= f.seconds; });
     std::erase_if(m->lights, [&](const EventLight& l) { return m->time - l.start >= l.seconds; });
     std::erase_if(m->decals, [&](const DecalMark& d) { return m->time - d.start >= d.seconds; });
+    std::erase_if(m->shocks, [&](const ShockMark& s) { return m->time - s.start >= s.seconds; });
     std::erase_if(m->kicks, [&](const PostKick& k) { return m->time - k.start >= k.seconds; });
     std::erase_if(m->objectFlashes, [&](const ObjectFlash& f) { return m->time - f.start >= f.seconds; });
     m->pollEffects();
@@ -460,6 +480,21 @@ void Player::addDecals(render::DrawList& out) const {
         list.push_back(decal);
     }
     for (const render::Decal& decal : list) out.addDecal(decal);
+}
+
+u32 Player::shockwaveCount() const { return static_cast<u32>(m->shocks.size()); }
+
+void Player::addDistortions(render::DrawList& out) const {
+    if (m->shocks.empty() || m->shakeScale <= 0.0f) return;
+    for (const ShockMark& s : m->shocks) {
+        const f32 t = std::clamp(static_cast<f32>(m->time - s.start) / s.seconds, 0.0f, 1.0f);
+        render::Distortion d;
+        d.position = s.position;
+        d.radius = s.radius * std::max(1.0f - (1.0f - t) * (1.0f - t), 0.02f); // fast at first, slowing down
+        d.strength = s.strength * (1.0f - t) * m->shakeScale;
+        d.thickness = s.width;
+        out.addDistortion(d);
+    }
 }
 
 Vec3 Player::cameraShake(Vec3 focus) const {
@@ -537,6 +572,7 @@ void Player::clear() {
     m->flashes.clear();
     m->lights.clear();
     m->decals.clear();
+    m->shocks.clear();
     m->kicks.clear();
     m->objectFlashes.clear();
     m->squashes.clear();

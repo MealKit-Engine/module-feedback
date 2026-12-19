@@ -64,6 +64,10 @@ MEALKIT_STRUCT(Reaction) {
     MEALKIT_FIELD(f32, decalFadeSeconds, 2.0f, "Decal fades out over the last (s)|showIf=decal");
     MEALKIT_FIELD(Color, decalColor, (Color::rgb(255, 255, 255)), "Decal tint (alpha is opacity)|showIf=decal");
     MEALKIT_FIELD(bool, decalTurn, true, "Decal turned a random amount around the vertical|showIf=decal");
+    MEALKIT_FIELD(f32, shockwave, 0.0f, "Shockwave: how far the ring bends the picture at full strength (fraction of the screen height, 0.03 is clear)|group=Distortion");
+    MEALKIT_FIELD(f32, shockwaveRadius, 6.0f, "Shockwave: radius the ring grows to (m)|showIf=shockwave>0");
+    MEALKIT_FIELD(f32, shockwaveSeconds, 0.6f, "Shockwave: time to grow and fade (s)|showIf=shockwave>0");
+    MEALKIT_FIELD(f32, shockwaveWidth, 0.35f, "Shockwave: ring width (fraction of its radius)|showIf=shockwave>0");
 };
 
 // One particle effect = assets/effects/<name>.fx (docs/DECISIONS.md 2026-10-27 "Particles use our own runtime"). A burst of particles emitted at once:
@@ -130,6 +134,11 @@ public:
     using TextureResolver = std::function<u32(const std::string&)>;
     void setDecalTextures(TextureResolver resolve);
     void addDecals(render::DrawList& out) const;
+    // Shockwaves from rows with a shockwave strength (docs/ROADMAP.md visual feedback D and "Shockwave distortion"): a ring that grows from the event position and
+    // bends the picture outward (render::Distortion), fading as it grows. Scaled by the shake accessibility setting (setAccessibility), like camera shake.
+    // Needs no project setting: a frame without a live shockwave costs nothing. Main view only (MkRender)
+    void addDistortions(render::DrawList& out) const;
+    u32 shockwaveCount() const;
     u32 decalCount() const;
     u32 particleCount() const;
 
