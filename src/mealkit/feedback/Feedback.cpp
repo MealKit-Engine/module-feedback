@@ -47,6 +47,17 @@ struct EventLight {
 };
 constexpr size_t kMaxEventLights = 32; // the oldest goes first
 
+struct DecalMark {
+    f64 start = 0.0;
+    f32 seconds = 0.0f, fadeSeconds = 0.0f;
+    Vec3 position;
+    f32 turn = 0.0f; // radians around the vertical
+    f32 size = 1.0f, reach = 0.5f;
+    u32 color = 0xFFFFFFFF; // sRGB RGBA8, straight alpha
+    std::string image;
+};
+constexpr size_t kMaxDecals = 128; // the oldest goes first (the renderer takes up to render::kMaxDecalsPerFrame)
+
 struct PostKick {
     f64 start = 0.0;
     f32 seconds = 0.0f;
@@ -163,6 +174,9 @@ struct Player::Impl {
     std::vector<Shake> shakes;
     std::vector<Flash> flashes;
     std::vector<EventLight> lights;
+    std::vector<DecalMark> decals;
+    Player::TextureResolver resolveTexture;
+    std::vector<render::Decal> decalScratch; // addDecals: reused each frame
     std::vector<PostKick> kicks;
     std::vector<ObjectFlash> objectFlashes;
     std::vector<ObjectSquash> squashes;
@@ -280,6 +294,20 @@ struct Player::Impl {
             if (lights.size() >= kMaxEventLights) lights.erase(lights.begin());
             lights.push_back({time, r.lightSeconds, r.lightRange, position + r.lightOffset, linearColor(r.lightColor) * (r.light * strength)});
         }
+        if (!r.decal.empty() && r.decalSeconds > 0.0f && r.decalSize > 0.0f && positioned) {
+            if (decals.size() >= kMaxDecals) decals.erase(decals.begin());
+            DecalMark d;
+            d.start = time;
+            d.seconds = r.decalSeconds;
+            d.fadeSeconds = std::clamp(r.decalFadeSeconds, 0.0f, r.decalSeconds);
+            d.position = position;
+            d.turn = r.decalTurn ? rng.range(0.0f, kTwoPi) : 0.0f;
+            d.size = r.decalSize * std::max(strength, 0.05f);
+            d.reach = std::max(r.decalReach, 0.01f);
+            d.color = mixColor(r.decalColor, r.decalColor, 0.0f);
+            d.image = r.decal;
+            decals.push_back(std::move(d));
+        }
         if ((r.bloomKick != 0.0f || r.exposureKick != 0.0f) && r.kickSeconds > 0.0f)
             kicks.push_back({time, r.kickSeconds, r.bloomKick * strength, r.exposureKick * strength});
         if (r.hitFlash > 0.0f && r.hitFlashSeconds > 0.0f && target)
@@ -371,6 +399,7 @@ void Player::update(f64 dt) {
     std::erase_if(m->shakes, [&](const Shake& s) { return m->time - s.start >= s.seconds; });
     std::erase_if(m->flashes, [&](const Flash& f) { return m->time - f.start >= f.seconds; });
     std::erase_if(m->lights, [&](const EventLight& l) { return m->time - l.start >= l.seconds; });
+    std::erase_if(m->decals, [&](const DecalMark& d) { return m->time - d.start >= d.seconds; });
     std::erase_if(m->kicks, [&](const PostKick& k) { return m->time - k.start >= k.seconds; });
     std::erase_if(m->objectFlashes, [&](const ObjectFlash& f) { return m->time - f.start >= f.seconds; });
     m->pollEffects();
@@ -402,6 +431,36 @@ void Player::addParticles(render::DrawList& out) const {
 }
 
 u32 Player::particleCount() const { return static_cast<u32>(m->sparks.size()); }
+
+void Player::setDecalTextures(TextureResolver resolve) { m->resolveTexture = std::move(resolve); }
+
+u32 Player::decalCount() const { return static_cast<u32>(m->decals.size()); }
+
+void Player::addDecals(render::DrawList& out) const {
+    if (m->decals.empty() || !m->resolveTexture) return;
+    std::vector<render::Decal>& list = m->decalScratch;
+    list.clear();
+    const std::string* lastImage = nullptr; // the resolver looks the file up (and may check its time), so ask once per image and frame
+    u32 lastTexture = 0;
+    for (const DecalMark& d : m->decals) { // oldest first, so a newer decal draws over an older one
+        const f32 age = static_cast<f32>(m->time - d.start);
+        const f32 left = d.seconds - age;
+        const f32 fade = d.fadeSeconds > 0.0f ? std::clamp(left / d.fadeSeconds, 0.0f, 1.0f) : 1.0f;
+        render::Decal decal;
+        decal.position = d.position;
+        if (!lastImage || *lastImage != d.image) {
+            lastTexture = m->resolveTexture(d.image);
+            lastImage = &d.image;
+        }
+        decal.texture = lastTexture;
+        decal.rotation = {0.0f, std::sin(d.turn * 0.5f), 0.0f, std::cos(d.turn * 0.5f)};
+        decal.halfExtents = {d.size * 0.5f, d.reach, d.size * 0.5f};
+        const u32 alpha = static_cast<u32>(static_cast<f32>(d.color >> 24) * fade + 0.5f);
+        decal.color = (d.color & 0x00FFFFFFu) | (alpha << 24);
+        list.push_back(decal);
+    }
+    for (const render::Decal& decal : list) out.addDecal(decal);
+}
 
 Vec3 Player::cameraShake(Vec3 focus) const {
     Vec3 offset{};
@@ -477,6 +536,7 @@ void Player::clear() {
     m->shakes.clear();
     m->flashes.clear();
     m->lights.clear();
+    m->decals.clear();
     m->kicks.clear();
     m->objectFlashes.clear();
     m->squashes.clear();
