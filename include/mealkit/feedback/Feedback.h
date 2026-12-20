@@ -88,7 +88,7 @@ MEALKIT_STRUCT(Effect) {
     MEALKIT_FIELD(Color, colorStart, (Color::rgb(255, 220, 140)), "Color at start");
     MEALKIT_FIELD(Color, colorEnd, (Color::rgb(255, 80, 20, 0)), "Color at end");
     MEALKIT_FIELD(f32, softness, 0.6f, "Edge softness (0 to 1)");
-    MEALKIT_FIELD(f32, softDepth, 0.0f, "Soft depth fade (m, 0 = hard where it meets a surface)");
+    MEALKIT_FIELD(f32, softDepth, 0.0f, "Soft depth fade (m, 0: hard where it meets a surface)");
     MEALKIT_FIELD(f32, spin, 0.0f, "Spin (turns per second, random sign)");
     MEALKIT_FIELD(bool, additive, true, "Additive (glow)");
 };
