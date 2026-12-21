@@ -101,6 +101,8 @@ struct LoadedEffect {
     unsigned long long time = 0;
     bool loaded = false;
     Effect value;
+    std::vector<SizeKey> sizeKeys; // value.sizeKeys, value.colorKeys read once
+    std::vector<ColorKey> colorKeys;
 };
 
 constexpr u32 kMaxSparks = render::kMaxParticlesPerFrame;
@@ -158,7 +160,66 @@ std::string kindName(reflect::View event) {
     return {};
 }
 
+bool keyPlace(std::string_view word, f32 last, f32& at) { return text::parseNumber(word, at) && at > last && at < 1.0f; }
+
 } // namespace
+
+bool parseSizeKeys(std::string_view text, std::vector<SizeKey>& out) {
+    out.clear();
+    std::vector<std::string_view> words;
+    text::splitWords(text, words);
+    std::vector<SizeKey> keys;
+    for (size_t i = 0; i < words.size(); i += 2) {
+        SizeKey key;
+        if (i + 1 >= words.size() || !keyPlace(words[i], keys.empty() ? 0.0f : keys.back().at, key.at) || !text::parseNumber(words[i + 1], key.size)) return false;
+        keys.push_back(key);
+    }
+    out = std::move(keys);
+    return true;
+}
+
+bool parseColorKeys(std::string_view text, std::vector<ColorKey>& out) {
+    out.clear();
+    std::vector<std::string_view> words;
+    text::splitWords(text, words);
+    std::vector<ColorKey> keys;
+    for (size_t i = 0; i < words.size(); i += 2) {
+        ColorKey key;
+        if (i + 1 >= words.size() || !keyPlace(words[i], keys.empty() ? 0.0f : keys.back().at, key.at)) return false;
+        Effect value; // the text form of a color field
+        if (!reflect::setFromText(reflect::typeOf<Effect>(), &value, "colorStart", std::string(words[i + 1]))) return false;
+        key.color = value.colorStart;
+        keys.push_back(key);
+    }
+    out = std::move(keys);
+    return true;
+}
+
+f32 sizeOverLife(const Effect& effect, const std::vector<SizeKey>& keys, f32 life) {
+    SizeKey from{0.0f, effect.sizeStart}, to{1.0f, effect.sizeEnd};
+    for (const SizeKey& key : keys) {
+        if (life < key.at) {
+            to = key;
+            break;
+        }
+        from = key;
+    }
+    return from.size + (to.size - from.size) * ((life - from.at) / (to.at - from.at));
+}
+
+Color colorOverLife(const Effect& effect, const std::vector<ColorKey>& keys, f32 life) {
+    ColorKey from{0.0f, effect.colorStart}, to{1.0f, effect.colorEnd};
+    for (const ColorKey& key : keys) {
+        if (life < key.at) {
+            to = key;
+            break;
+        }
+        from = key;
+    }
+    Color out;
+    out.value = mixColor(from.color, to.color, (life - from.at) / (to.at - from.at));
+    return out;
+}
 
 struct Player::Impl {
     Listener listener;
@@ -212,6 +273,8 @@ struct Player::Impl {
         std::string error;
         e.loaded = !e.path.empty() && reflect::loadTextFile(reflect::typeOf<Effect>(), &e.value, e.path, text::kEffect, &error);
         if (!e.loaded) MEALKIT_WARN("Effect '%s': %s", e.name.c_str(), e.path.empty() ? "no assets/effects file" : error.c_str());
+        if (!parseSizeKeys(e.value.sizeKeys, e.sizeKeys)) MEALKIT_WARN("Effect '%s': bad sizeKeys '%s' (ignored)", e.name.c_str(), e.value.sizeKeys.c_str());
+        if (!parseColorKeys(e.value.colorKeys, e.colorKeys)) MEALKIT_WARN("Effect '%s': bad colorKeys '%s' (ignored)", e.name.c_str(), e.value.colorKeys.c_str());
     }
     void pollEffects() {
         if (time < effectCheck) return;
@@ -436,12 +499,13 @@ void Player::addParticles(render::DrawList& out) const {
     std::vector<render::Particle>& particles = m->particleScratch; // Impl is behind a pointer, so writable from a const member
     particles.clear();
     for (const Spark& s : m->sparks) {
-        const Effect& fx = m->effects[s.effect].value;
+        const LoadedEffect& loaded = m->effects[s.effect];
+        const Effect& fx = loaded.value;
         const f32 t = std::clamp(s.age / s.lifetime, 0.0f, 1.0f);
         render::Particle p;
         p.position = s.position;
-        p.size = fx.sizeStart + (fx.sizeEnd - fx.sizeStart) * t;
-        p.color = mixColor(fx.colorStart, fx.colorEnd, t);
+        p.size = sizeOverLife(fx, loaded.sizeKeys, t);
+        p.color = colorOverLife(fx, loaded.colorKeys, t).value;
         p.rotation = s.rotation;
         p.flags = (fx.additive ? render::kParticleAdditive : 0u) | render::particleSoftFlags(fx.softDepth);
         p.softness = fx.softness;

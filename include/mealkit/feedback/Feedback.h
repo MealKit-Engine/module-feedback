@@ -85,13 +85,28 @@ MEALKIT_STRUCT(Effect) {
     MEALKIT_FIELD(f32, drag, 2.0f, "Drag (1/s)");
     MEALKIT_FIELD(f32, sizeStart, 0.25f, "Size at start (m)|group=Look");
     MEALKIT_FIELD(f32, sizeEnd, 0.05f, "Size at end (m)");
+    MEALKIT_FIELD(std::string, sizeKeys, {}, "Sizes in between: share of life and size (m), like 0.2 0.6 0.5 0.3 (empty is straight)");
     MEALKIT_FIELD(Color, colorStart, (Color::rgb(255, 220, 140)), "Color at start");
     MEALKIT_FIELD(Color, colorEnd, (Color::rgb(255, 80, 20, 0)), "Color at end");
+    MEALKIT_FIELD(std::string, colorKeys, {}, "Colors in between: share of life and color, like 0.2 #FFFFFF 0.6 #FF8800 (empty is straight)");
     MEALKIT_FIELD(f32, softness, 0.6f, "Edge softness (0 to 1)");
     MEALKIT_FIELD(f32, softDepth, 0.0f, "Soft depth fade (m, 0: hard where it meets a surface)");
     MEALKIT_FIELD(f32, spin, 0.0f, "Spin (turns per second, random sign)");
     MEALKIT_FIELD(bool, additive, true, "Additive (glow)");
 };
+// Look over life: from the start value through the keys (sizeKeys, colorKeys) to the end value, straight between them. A key's place is a share of the
+// particle's life, above 0 and below 1, each later than the one before. Text that breaks this is refused as a whole (the effect then goes straight)
+struct SizeKey {
+    f32 at = 0.0f, size = 0.0f;
+};
+struct ColorKey {
+    f32 at = 0.0f;
+    Color color;
+};
+bool parseSizeKeys(std::string_view text, std::vector<SizeKey>& out);
+bool parseColorKeys(std::string_view text, std::vector<ColorKey>& out);
+f32 sizeOverLife(const Effect& effect, const std::vector<SizeKey>& keys, f32 life);
+Color colorOverLife(const Effect& effect, const std::vector<ColorKey>& keys, f32 life); // per channel in sRGB bytes
 inline constexpr const char* kEffectFolder = "effects"; // relative to assets, files are <name>.fx
 
 inline constexpr const char* kFeedbackFile = "game.feedback"; // relative to assets

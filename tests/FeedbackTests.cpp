@@ -95,4 +95,25 @@ TEST_CASE(feedback, object_squash) { // game.feedback `squash` fields: a damped 
 }
 #endif
 
+TEST_CASE(feedback, effect_keys) { // sizeKeys and colorKeys of a .fx: MkFx tests the same numbers (tests/EffectTests.cpp overLife)
+    feedback::Effect fx;
+    fx.sizeStart = 0.2f;
+    fx.sizeEnd = 0.0f;
+    fx.colorStart = Color::rgb(0, 0, 0);
+    fx.colorEnd = Color::rgb(200, 100, 0, 0);
+    std::vector<feedback::SizeKey> sizes;
+    std::vector<feedback::ColorKey> colors;
+    TEST_CHECK(feedback::parseSizeKeys("", sizes) && sizes.empty() && feedback::parseColorKeys("", colors) && colors.empty());
+    TEST_CHECK(std::abs(feedback::sizeOverLife(fx, sizes, 0.5f) - 0.1f) < 1e-6f); // no keys: straight, as before the fields
+    TEST_CHECK(feedback::colorOverLife(fx, colors, 0.5f).value == Color::rgb(100, 50, 0, 128).value);
+    TEST_CHECK(feedback::parseSizeKeys("0.25 1 0.5 0.6", sizes) && sizes.size() == 2);
+    TEST_CHECK(feedback::sizeOverLife(fx, sizes, 0.0f) == 0.2f && feedback::sizeOverLife(fx, sizes, 0.25f) == 1.0f && feedback::sizeOverLife(fx, sizes, 1.0f) == 0.0f);
+    TEST_CHECK(std::abs(feedback::sizeOverLife(fx, sizes, 0.375f) - 0.8f) < 1e-6f && std::abs(feedback::sizeOverLife(fx, sizes, 0.75f) - 0.3f) < 1e-6f);
+    TEST_CHECK(feedback::parseColorKeys("0.5 #FFFFFF", colors) && colors.size() == 1);
+    TEST_CHECK(feedback::colorOverLife(fx, colors, 0.5f).value == Color::rgb(255, 255, 255).value);
+    TEST_CHECK(feedback::colorOverLife(fx, colors, 1.0f).value == fx.colorEnd.value);
+    for (const char* bad : {"0.5", "0 1", "1 1", "0.5 1 0.4 1", "0.5 x", "0.5 1 0.5 2"}) TEST_CHECK(!feedback::parseSizeKeys(bad, sizes) && sizes.empty());
+    TEST_CHECK(!feedback::parseColorKeys("0.5 red", colors) && colors.empty());
+}
+
 } // namespace
