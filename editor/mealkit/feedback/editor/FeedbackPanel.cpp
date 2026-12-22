@@ -1,6 +1,7 @@
 #include "mealkit/feedback/editor/FeedbackPanel.h"
 
 #include "mealkit/editor/FieldEditor.h"
+#include "mealkit/editor/ImGuiLayer.h"
 #include "mealkit/editor/Strings.h"
 #include "mealkit/core/TextFormat.h"
 #include "mealkit/feedback/Feedback.h"
@@ -132,16 +133,16 @@ void FeedbackPanel::drawEffects(feedback::Player* player, Vec3 previewAt) {
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(!player || m_effectName.empty());
-    if (ImGui::Button(tr("Preview Effect")) && player) {
+    if (iconButton(icon::kPlay, iconTip(tr("Preview Effect"), m_effectName.empty() ? tr("Choose an effect first") : tr("Plays it in the scene view")).c_str()) && player) {
         if (m_effectDirty) saveEffect();
         player->reload();
         player->playEffect(m_effectName, previewAt);
     }
     ImGui::EndDisabled();
     ImGui::SetNextItemWidth(140.0f);
-    ImGui::InputText("##newEffect", m_newEffect, sizeof(m_newEffect));
+    ImGui::InputTextWithHint("##newEffect", tr("Name of a new effect"), m_newEffect, sizeof(m_newEffect));
     ImGui::SameLine();
-    if (ImGui::Button(tr("New Effect"))) {
+    if (iconButton(icon::kAdd, iconTip(tr("New Effect"), tr("Makes an effect with the name on the left")).c_str())) {
         const std::string name = m_newEffect;
         if (!data::validRowId(name) || std::find(names.begin(), names.end(), name) != names.end()) {
             m_status = trf("'%s' cannot be an effect name (letters, digits, _ - . and unique)", name.c_str());
@@ -214,10 +215,12 @@ void FeedbackPanel::drawContent(feedback::Player* player, Vec3 previewAt) {
 
     // ---- Right: feedback rows of the selected kind
     ImGui::BeginChild("##rows");
+    ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(m_selectedKind.c_str());
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s", tr("Saved automatically; a playing game picks the change up at once."));
     ImGui::SameLine();
     ImGui::BeginDisabled(!player);
-    if (ImGui::Button(tr("Preview")) && player) {
+    if (iconButton(icon::kPlay, iconTip(tr("Preview"), tr("Plays every reaction of this event in the scene view")).c_str()) && player) {
         if (m_dirty) save();
         player->reload();
         for (const std::string& id : m_table.ids)
@@ -232,7 +235,6 @@ void FeedbackPanel::drawContent(feedback::Player* player, Vec3 previewAt) {
         }
         ImGui::TextDisabled("%s", trf("Event fields: %s", fields.c_str()).c_str());
     }
-    ImGui::TextDisabled("%s", tr("Saved automatically; a playing game picks the change up at once."));
     if (!m_status.empty()) ImGui::TextDisabled("%s", m_status.c_str());
     ImGui::Separator();
 
@@ -241,8 +243,9 @@ void FeedbackPanel::drawContent(feedback::Player* player, Vec3 previewAt) {
         if (kindOf(m_table.ids[i]) != m_selectedKind) continue;
         ImGui::PushID(static_cast<int>(i));
         const bool openRow = sectionHeader(m_table.ids[i].c_str(), ImGuiTreeNodeFlags_DefaultOpen);
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 60.0f);
-        if (ImGui::SmallButton(tr("Delete"))) remove = static_cast<int>(i);
+        const f32 buttonWidth = ImGui::GetFrameHeight();
+        ImGui::SameLine(std::max(ImGui::GetContentRegionMax().x - buttonWidth, buttonWidth));
+        if (iconButton(icon::kTrash, tr("Delete"))) remove = static_cast<int>(i);
         if (openRow) {
             ImGui::PushItemWidth(-ImGui::GetContentRegionAvail().x * 0.5f);
             if (drawFields(*m_table.rowType, m_table.rows[i].data())) {
@@ -260,7 +263,7 @@ void FeedbackPanel::drawContent(feedback::Player* player, Vec3 previewAt) {
         m_undo.mark();
     }
     ImGui::Separator();
-    if (ImGui::Button(tr("Add Reaction")) && !m_selectedKind.empty()) {
+    if (iconButton(icon::kAdd, iconTip(tr("Add Reaction"), tr("One more reaction to this event: sound, shake, flash, particles")).c_str()) && !m_selectedKind.empty()) {
         // The first row is the kind name as is, then "kind.suffix" (e.g. Fall.local)
         std::string id = m_selectedKind;
         if (std::find(m_table.ids.begin(), m_table.ids.end(), id) != m_table.ids.end()) id += std::string(".") + m_suffix;
