@@ -286,8 +286,11 @@ struct Player::Impl {
         drawer.texture = [this](const std::string& file) { return resolveTexture ? resolveTexture(file) : ~0u; };
         drawer.shader = [this](const std::string& name) -> u32 {
             if (!renderer) return 0;
-            const std::string file = std::string("assets/shaders/") + name + mkfx::kShaderSuffix, found = findAsset(file);
-            return renderer->particleShader(found.empty() ? file : found);
+            const std::string file = std::string("shaders/") + name + mkfx::kShaderSuffix;
+            std::string path = findAsset("assets/" + file);
+            // An export packs only what the shader was cooked to, which the renderer looks for beside this name: a full path, a pack has no others
+            if (path.empty()) path = findAsset("assets") + "/" + file;
+            return renderer->particleShader(path);
         };
         drawer.model = [this](render::DrawList& out, const std::string& file, mkfx::Vec3 position, mkfx::Quat turn, f32 size, mkfx::Color color) {
             if (drawModel) drawModel(out, file, fromFx(position), fromFx(turn), size, Color{color.value});
