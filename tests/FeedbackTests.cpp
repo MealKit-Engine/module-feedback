@@ -29,6 +29,7 @@
 #include "mealkit/platform/Input.h"
 #include "mealkit/platform/Pack.h"
 #include "mealkit/platform/Paths.h"
+#include "mealkit/platform/System.h"
 
 #include "TestRegistry.h"
 
@@ -214,7 +215,7 @@ TEST_CASE(feedback, particles_golden) { // MkFx's copy of the particle update gi
     setProjectRoot(dir);
     const std::string got = playGolden(expected);
     setProjectRoot(oldRoot);
-    if (std::getenv("MEALKIT_RECORD_PARTICLES")) {
+    if (!environmentVariable("MEALKIT_RECORD_PARTICLES").empty()) {
         TEST_CHECK(writeTextFile(path, got));
         return;
     }
