@@ -120,6 +120,12 @@ bool readFeedback(std::string_view source, const std::string& path, std::vector<
 // The file text for these reactions (fields equal to the default are left out)
 std::string writeFeedback(const std::vector<std::string>& names, const std::vector<Reaction>& reactions);
 
+// An effect that game view code holds (Player::startEffect). Stays harmless after its effect is over
+struct EffectHandle {
+    u32 index = 0, id = 0; // id 0: none
+    explicit operator bool() const { return id != 0; }
+};
+
 class Player {
 public:
     explicit Player(audio::Engine& audio); // sounds of the table's rows play through it
@@ -143,9 +149,41 @@ public:
     void play(const std::string& kind, Vec3 position);
     void preview(const std::string& kind, Vec3 position) { play(kind, position); }
     // Spawns one effect right away (editor effect preview, game view code). The file is reread when it changes
+    // (an effect that loops runs one round: nobody could stop it)
     void playEffect(const std::string& name, Vec3 position, f32 strength = 1.0f);
-    // Puts live particles into the draw list (the engine calls this after buildFrame, before submit)
-    void addParticles(render::DrawList& out) const;
+
+    // An effect to hold: a torch, an engine's smoke, a beam that charges. View code moves it every frame and stops it; the calls do nothing once it is
+    // over. clear() ends them all
+    EffectHandle startEffect(const std::string& name, Vec3 position, Quat rotation = {}, f32 strength = 1.0f);
+    void moveEffect(EffectHandle effect, Vec3 position); // particles born on the way are spread along it, `inherit` takes the speed from it
+    void moveEffect(EffectHandle effect, Vec3 position, Quat rotation);
+    void placeEffect(EffectHandle effect, Vec3 position, Quat rotation = {}); // jumps there (respawn, teleport)
+    void setEffectStrength(EffectHandle effect, f32 strength);
+    // One of the effect's `param` lines, for this play only. False (and a warning the first time): the effect has no number (color) of that name
+    bool setEffectParam(EffectHandle effect, std::string_view param, f32 value);
+    bool setEffectParam(EffectHandle effect, std::string_view param, Color value);
+    void stopEffect(EffectHandle effect);   // nothing new is born, the particles alive fade as they would
+    void removeEffect(EffectHandle effect); // gone at once
+    bool effectAlive(EffectHandle effect) const;
+
+    // What particles with `collide world` bounce off: the first surface between two points (the engine passes the match's physics world; view side,
+    // nothing goes back into the simulation). Null: they pass through everything
+    using EffectRay = std::function<bool(Vec3 from, Vec3 to, Vec3& position, Vec3& normal)>;
+    void setEffectWorld(EffectRay ray);
+    // The surface of a model for `shape mesh`: corners, three per triangle, in the model's space. Asked once per file
+    using EffectMesh = std::function<bool(const std::string& file, std::vector<Vec3>& corners)>;
+    void setEffectMeshes(EffectMesh find);
+    // Fewer particles far from the camera (`reach` of an effect) and at the lower graphics presets (share 0..1 of the counts). For what is born next
+    void setEffectView(Vec3 eye, f32 share = 1.0f);
+    // An effect as a tool has it, not saved yet (the text of a .fx file): shown instead of the file for kEffectPreviewSeconds, so a tool that is gone
+    // leaves nothing behind; ask again to go on. Empty text: back to the file now. False with the reason when it can't be read
+    static constexpr f64 kEffectPreviewSeconds = 5.0;
+    bool previewEffect(const std::string& name, const std::string& text, std::string& error);
+    // Particles that were not born, or went early, because render::kMaxParticlesPerFrame were alive (also logged, at most every few seconds)
+    u64 droppedParticles() const;
+
+    // Puts live particles into the draw list (the engine calls this after buildFrame, before submit). visible: plays whose sphere it refuses are left out
+    void addParticles(render::DrawList& out, const std::function<bool(Vec3 center, f32 radius)>& visible = nullptr) const;
     // Decals left by rows with a decal image (docs/ROADMAP.md visual feedback A), added to the draw list like particles. Drawn only while the project
     // setting decals is on (Renderer::setDecals); the newest kMaxDecals stay. resolveTexture maps an image path to a bindless sprite texture index
     // (the engine passes render::SpriteTextures::get); without one, decals are not added

@@ -135,7 +135,7 @@ bool FeedbackPanel::drawEmitter(mkfx::Emitter& emitter) {
     const char* group = nullptr;
     bool open = true;
     for (const mkfx::Field& f : mkfx::fields()) {
-        if (!matchesFieldFilter(tr(f.label)) && !matchesFieldFilter(f.key)) continue;
+        if (!mkfx::shown(emitter, f) || (!matchesFieldFilter(tr(f.label)) && !matchesFieldFilter(f.key))) continue;
         if (!group || std::strcmp(group, f.group) != 0) {
             group = f.group;
             open = sectionHeader(tr(group), ImGuiTreeNodeFlags_DefaultOpen);
@@ -162,6 +162,8 @@ bool FeedbackPanel::drawEmitter(mkfx::Emitter& emitter) {
             }
             break;
         }
+        case mkfx::Kind::Text:
+        case mkfx::Kind::Bursts:
         case mkfx::Kind::Curve:
         case mkfx::Kind::Gradient: {
             char text[512];
