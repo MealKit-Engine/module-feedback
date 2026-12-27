@@ -323,6 +323,36 @@ TEST_CASE(feedback, effect_preview_and_base) { // a tool's unsaved text for a wh
     TEST_CHECK(born("fire/more") == 13);
     setProjectRoot(oldRoot);
 }
+
+TEST_CASE(feedback, effect_looks) { // pictures, ribbons, models, distortion and light reach the renderer, in one order; plain effects stay as cheap as they were
+    const std::string oldRoot = projectRoot();
+    const std::string dir = executableDirectory() + "/test_feedback";
+    createDirectories(dir + "/assets/effects");
+    setProjectRoot(dir);
+    TEST_CHECK(writeTextFile(dir + "/assets/effects/looks.fx",
+                             "@format effect 2\n\nemitter plain\n  count 2\n  lifetime 5\n\nemitter picture\n  count 3\n  lifetime 5\n  texture fx/a.png\n  blend multiply\n  shader rings\n"
+                             "\nemitter rock\n  count 4\n  lifetime 5\n  draw mesh\n  model rock.glb\n  size 0.5\n\nemitter heat\n  count 1\n  lifetime 5\n  draw distortion\n  size 2\n  color #FFFFFF\n"
+                             "\nemitter glow\n  count 40\n  lifetime 5\n  light 3\n  lightRange 7\n\nemitter many\n  gpu yes\n  count 5\n  lifetime 5\n"));
+    feedback::Player player;
+    std::vector<std::string> pictures;
+    player.setDecalTextures([&](const std::string& image) {
+        pictures.push_back(image);
+        return 77u;
+    });
+    u32 models = 0;
+    player.setEffectModels([&](render::DrawList&, const std::string& file, Vec3, Quat, f32 size, Color) { models += file == "rock.glb" && std::abs(size - 0.5f) < 1e-5f; });
+    player.playEffect("looks", {});
+    player.update(1.0 / 60.0);
+    render::DrawList list;
+    player.addParticles(list);
+    TEST_CHECK(list.particles().empty() && list.particleLooks().size() == 2 + 3 + 40 + 5 && list.gpuParticles().empty()); // no renderer: moved here
+    TEST_CHECK(list.particleLooks()[1].texture == ~0u && list.particleLooks()[2].texture == 77u && (list.particleLooks()[2].flags & render::kLookMultiply));
+    TEST_CHECK(pictures.size() == 1 && models == 4 && list.distortions().size() == 1 && std::abs(list.distortions()[0].radius - 1.0f) < 1e-5f);
+    std::vector<render::PointLight> lights;
+    player.addLights(lights);
+    TEST_CHECK(lights.size() == feedback::Player::kMaxParticleLights && lights[0].range == 7.0f);
+    setProjectRoot(oldRoot);
+}
 #endif
 
 } // namespace
