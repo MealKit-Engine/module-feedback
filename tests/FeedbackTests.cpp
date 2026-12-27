@@ -29,6 +29,7 @@
 #include "mealkit/platform/Input.h"
 #include "mealkit/platform/Pack.h"
 #include "mealkit/platform/Paths.h"
+#include "mealkit/platform/System.h"
 
 #include "TestRegistry.h"
 
@@ -214,7 +215,7 @@ TEST_CASE(feedback, particles_golden) { // MkFx's copy of the particle update gi
     setProjectRoot(dir);
     const std::string got = playGolden(expected);
     setProjectRoot(oldRoot);
-    if (std::getenv("MEALKIT_RECORD_PARTICLES")) {
+    if (!environmentVariable("MEALKIT_RECORD_PARTICLES").empty()) {
         TEST_CHECK(writeTextFile(path, got));
         return;
     }
@@ -244,6 +245,113 @@ TEST_CASE(feedback, effect_format2) { // several emitters, a delay, blending per
     player.clear();
     player.playEffect("missing", {});
     TEST_CHECK(player.particleCount() == 0);
+    setProjectRoot(oldRoot);
+}
+
+TEST_CASE(feedback, effect_handles) { // an effect the view holds: moved, changed, stopped; what it meets; what doesn't fit
+    const std::string oldRoot = projectRoot();
+    const std::string dir = executableDirectory() + "/test_feedback";
+    createDirectories(dir + "/assets/effects");
+    setProjectRoot(dir);
+    const std::string name = "held", path = dir + "/assets/effects/held.fx";
+    TEST_CHECK(writeTextFile(path, "@format effect 2\nparam power 1\n\nemitter a\n  count 0\n  rate 20 * power\n  loop yes\n  lifetime 1\n  lifetimeRandom 0\n  speed 0\n  gravity 0\n  drag 0\n  radius 0\n"));
+    feedback::Player player;
+    const feedback::EffectHandle torch = player.startEffect(name, {0.0f, 0.0f, 0.0f});
+    TEST_CHECK(torch && player.effectAlive(torch) && !player.effectAlive({}));
+    for (int i = 0; i < 10; ++i) {
+        player.moveEffect(torch, {static_cast<f32>(i + 1), 0.0f, 0.0f});
+        player.update(0.05);
+    }
+    TEST_CHECK(player.particleCount() == 10);
+    render::DrawList list;
+    player.addParticles(list);
+    TEST_CHECK(list.particles().size() == 10 && std::abs(list.particles()[9].position.x - 10.0f) < 1e-3f);
+    list.clear();
+    player.addParticles(list, [](Vec3, f32) { return false; });
+    TEST_CHECK(list.particles().empty());
+    TEST_CHECK(player.setEffectParam(torch, "power", 0.0f) && !player.setEffectParam(torch, "nothing", 1.0f) && !player.setEffectParam(torch, "power", Color::rgb(1, 2, 3)));
+    for (int i = 0; i < 10; ++i) player.update(0.05);
+    TEST_CHECK(player.particleCount() <= 10 && player.effectAlive(torch));
+    player.stopEffect(torch);
+    for (int i = 0; i < 22; ++i) player.update(0.05);
+    TEST_CHECK(!player.effectAlive(torch) && player.particleCount() == 0 && player.droppedParticles() == 0);
+    player.playEffect(name, {}); // not held: one round, no endless leftovers
+    for (int i = 0; i < 45; ++i) player.update(0.05);
+    TEST_CHECK(player.particleCount() == 0);
+
+    // The world's surfaces, and more than fits
+    TEST_CHECK(writeTextFile(path, "@format effect 2\nemitter a\n  count 16000\n  lifetime 5\n  collide world\n  direction 0 -1 0\n  spread 0\n  radius 0\n  speed 5\n"));
+    feedback::Player other;
+    int rays = 0;
+    other.setEffectWorld([&](Vec3 from, Vec3 to, Vec3& position, Vec3& normal) {
+        ++rays;
+        if (from.y < 0.0f || to.y >= 0.0f) return false;
+        position = {to.x, 0.0f, to.z};
+        normal = {0.0f, 1.0f, 0.0f};
+        return true;
+    });
+    other.playEffect(name, {0.0f, 1.0f, 0.0f});
+    other.playEffect(name, {0.0f, 1.0f, 0.0f});
+    TEST_CHECK(other.droppedParticles() == 32000u - render::kMaxParticlesPerFrame);
+    for (int i = 0; i < 40; ++i) other.update(0.02);
+    list.clear();
+    other.addParticles(list);
+    TEST_CHECK(rays > 0 && !list.particles().empty());
+    for (const render::Particle& p : list.particles()) TEST_CHECK(p.position.y >= 0.0f);
+    setProjectRoot(oldRoot);
+}
+
+TEST_CASE(feedback, effect_preview_and_base) { // a tool's unsaved text for a while; an effect that starts from another follows it
+    const std::string oldRoot = projectRoot();
+    const std::string dir = executableDirectory() + "/test_feedback";
+    createDirectories(dir + "/assets/effects/fire");
+    setProjectRoot(dir);
+    TEST_CHECK(writeTextFile(dir + "/assets/effects/plain.fx", "@format effect 2\nemitter a\n  count 3\n  lifetime 0.1\n"));
+    TEST_CHECK(writeTextFile(dir + "/assets/effects/fire/more.fx", "@format effect 2\nbase plain\nemitter b\n  count 10\n  lifetime 0.1\n"));
+    feedback::Player player;
+    const auto born = [&](const char* name) {
+        player.clear();
+        player.playEffect(name, {});
+        return player.particleCount();
+    };
+    std::string error;
+    TEST_CHECK(born("plain") == 3 && born("fire/more") == 13);
+    TEST_CHECK(player.previewEffect("plain", "@format effect 2\nemitter a\n  count 7\n", error) && born("plain") == 7);
+    TEST_CHECK(player.previewEffect("fire/more", "@format effect 2\nbase plain\n", error) && born("fire/more") == 3); // the base as it is on disk
+    TEST_CHECK(player.previewEffect("plain", "", error) && born("plain") == 3);
+    TEST_CHECK(!player.previewEffect("plain", "@format feedback 1\n", error) && !error.empty() && !player.previewEffect("../x", "", error));
+    for (int i = 0; i < 52; ++i) player.update(0.1); // the tool is gone
+    TEST_CHECK(born("fire/more") == 13);
+    setProjectRoot(oldRoot);
+}
+
+TEST_CASE(feedback, effect_looks) { // pictures, ribbons, models, distortion and light reach the renderer, in one order; plain effects stay as cheap as they were
+    const std::string oldRoot = projectRoot();
+    const std::string dir = executableDirectory() + "/test_feedback";
+    createDirectories(dir + "/assets/effects");
+    setProjectRoot(dir);
+    TEST_CHECK(writeTextFile(dir + "/assets/effects/looks.fx",
+                             "@format effect 2\n\nemitter plain\n  count 2\n  lifetime 5\n\nemitter picture\n  count 3\n  lifetime 5\n  texture fx/a.png\n  blend multiply\n  shader rings\n"
+                             "\nemitter rock\n  count 4\n  lifetime 5\n  draw mesh\n  model rock.glb\n  size 0.5\n\nemitter heat\n  count 1\n  lifetime 5\n  draw distortion\n  size 2\n  color #FFFFFF\n"
+                             "\nemitter glow\n  count 40\n  lifetime 5\n  light 3\n  lightRange 7\n\nemitter many\n  gpu yes\n  count 5\n  lifetime 5\n"));
+    feedback::Player player;
+    std::vector<std::string> pictures;
+    player.setDecalTextures([&](const std::string& image) {
+        pictures.push_back(image);
+        return 77u;
+    });
+    u32 models = 0;
+    player.setEffectModels([&](render::DrawList&, const std::string& file, Vec3, Quat, f32 size, Color) { models += file == "rock.glb" && std::abs(size - 0.5f) < 1e-5f; });
+    player.playEffect("looks", {});
+    player.update(1.0 / 60.0);
+    render::DrawList list;
+    player.addParticles(list);
+    TEST_CHECK(list.particles().empty() && list.particleLooks().size() == 2 + 3 + 40 + 5 && list.gpuParticles().empty()); // no renderer: moved here
+    TEST_CHECK(list.particleLooks()[1].texture == ~0u && list.particleLooks()[2].texture == 77u && (list.particleLooks()[2].flags & render::kLookMultiply));
+    TEST_CHECK(pictures.size() == 1 && models == 4 && list.distortions().size() == 1 && std::abs(list.distortions()[0].radius - 1.0f) < 1e-5f);
+    std::vector<render::PointLight> lights;
+    player.addLights(lights);
+    TEST_CHECK(lights.size() == feedback::Player::kMaxParticleLights && lights[0].range == 7.0f);
     setProjectRoot(oldRoot);
 }
 #endif

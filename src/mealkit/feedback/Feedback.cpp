@@ -10,11 +10,15 @@
 #include "mealkit/render/DrawList.h"
 #include "mealkit/render/Renderer.h"
 
+#include "mkfx/Render.h"
 #include "mkfx/Sim.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
+#include <set>
+#include <utility>
 
 namespace mealkit::feedback {
 namespace {
@@ -95,11 +99,16 @@ struct LoadedEffect {
     std::string name, path;
     unsigned long long time = 0;
     u32 index = 0;
+    std::vector<std::pair<std::string, unsigned long long>> bases; // files it starts from (`base`) and their times
+    f64 previewUntil = 0.0; // a tool shows its unsaved text until then (0: no)
 };
 
-static_assert(mkfx::kMaxParticles == render::kMaxParticlesPerFrame);
-
 mkfx::Vec3 toFx(Vec3 v) { return {v.x, v.y, v.z}; }
+mkfx::Quat toFx(Quat q) { return {q.x, q.y, q.z, q.w}; }
+Vec3 fromFx(mkfx::Vec3 v) { return {v.x, v.y, v.z}; }
+Quat fromFx(mkfx::Quat q) { return {q.x, q.y, q.z, q.w}; }
+mkfx::Handle toFx(EffectHandle h) { return {h.index, h.id}; }
+constexpr f64 kDropReportSeconds = 5.0;
 
 u32 mixColor(Color a, Color b, f32 t) {
     auto ch = [&](u32 shift) {
@@ -246,10 +255,60 @@ struct Player::Impl {
     u32 shakeCount = 0;
     std::vector<LoadedEffect> effects;
     mkfx::Simulation particles; // every live particle, with its own random numbers (not mixed with the simulation's)
-    std::vector<mkfx::Drawn> drawnScratch; // addParticles: reused each frame instead of a new allocation
-    std::vector<render::Particle> particleScratch;
+    std::vector<mkfx::Light> lightScratch;
+    mkfx::ParticleDrawer drawer;
+    render::Renderer* renderer = nullptr;
+    Player::EffectModel drawModel;
     Pcg32 rng{0x6d65616c6b6974ull}; // decal turns (not mixed with simulation random numbers)
     f64 effectCheck = 0.0;
+    Player::EffectMesh findMesh;
+    std::map<std::string, mkfx::Mesh> meshes; // of `shape mesh`, by file; without triangles: there is none
+    std::set<std::string, std::less<>> warnedParams;
+    mkfx::Dropped reported;
+    f64 dropReport = 0.0;
+
+    const mkfx::Mesh* mesh(const std::string& file) {
+        auto it = meshes.find(file);
+        if (it == meshes.end()) {
+            it = meshes.emplace(file, mkfx::Mesh{}).first;
+            std::vector<Vec3> corners;
+            if (findMesh && findMesh(file, corners)) {
+                for (const Vec3 corner : corners) {
+                    it->second.indices.push_back(static_cast<u32>(it->second.positions.size()));
+                    it->second.positions.push_back(toFx(corner));
+                }
+            } else MEALKIT_WARN("Effect shape: no model '%s'", file.c_str());
+        }
+        return it->second.indices.empty() ? nullptr : &it->second;
+    }
+    void setUpDrawer() {
+        drawer.warn = [](const std::string& text) { MEALKIT_WARN("Effects: %s", text.c_str()); };
+        drawer.texture = [this](const std::string& file) { return resolveTexture ? resolveTexture(file) : ~0u; };
+        drawer.shader = [this](const std::string& name) -> u32 {
+            if (!renderer) return 0;
+            const std::string file = std::string("shaders/") + name + mkfx::kShaderSuffix;
+            std::string path = findAsset("assets/" + file);
+            // An export packs only what the shader was cooked to, which the renderer looks for beside this name: a full path, a pack has no others
+            if (path.empty()) path = findAsset("assets") + "/" + file;
+            return renderer->particleShader(path);
+        };
+        drawer.model = [this](render::DrawList& out, const std::string& file, mkfx::Vec3 position, mkfx::Quat turn, f32 size, mkfx::Color color) {
+            if (drawModel) drawModel(out, file, fromFx(position), fromFx(turn), size, Color{color.value});
+        };
+    }
+    // Said, not silent: what didn't fit
+    void reportDropped() {
+        const mkfx::Dropped& now = particles.dropped();
+        if (now.full == reported.full || time < dropReport) return;
+        dropReport = time + kDropReportSeconds;
+        MEALKIT_WARN("Effects: %llu particle(s) left out, %u are alive at most. Lower counts, or give effects a cap, a reach or a priority",
+                     static_cast<unsigned long long>(now.full - reported.full), mkfx::kMaxParticles);
+        reported = now;
+    }
+    bool warnParam(bool ok, bool alive, std::string_view param) {
+        if (!ok && alive && warnedParams.emplace(param).second) MEALKIT_WARN("setEffectParam: the effect has no such parameter '%.*s'", static_cast<int>(param.size()), param.data());
+        return ok;
+    }
 
     // Effect by name (read the first time). Missing files warn and become an empty effect (pollEffects reads the file when it appears)
     u32 effectIndex(const std::string& name) {
@@ -262,15 +321,27 @@ struct Player::Impl {
         loadEffect(effects.back());
         return effects.back().index;
     }
+    static std::string effectFile(const std::string& name) { return findAsset(std::string("assets/") + kEffectFolder + "/" + name + ".fx"); }
+    static unsigned long long timeOf(const std::string& path) { return path.empty() ? 0 : fileWriteTime(path); }
+    // For mkfx::parse: reads the effects a `base` line names and notes them, so that a change of theirs is seen
+    static mkfx::FindBase baseFinder(LoadedEffect& e) {
+        e.bases.clear();
+        return [&e](const std::string& name, std::string& text) {
+            const std::string path = effectFile(name);
+            e.bases.emplace_back(name, timeOf(path));
+            return !path.empty() && readTextFile(path, text);
+        };
+    }
     void loadEffect(LoadedEffect& e) {
-        e.path = findAsset(std::string("assets/") + kEffectFolder + "/" + e.name + ".fx");
-        e.time = e.path.empty() ? 0 : fileWriteTime(e.path);
+        e.previewUntil = 0.0;
+        e.path = effectFile(e.name);
+        e.time = timeOf(e.path);
         mkfx::Effect value;
         std::vector<mkfx::Problem> problems;
         std::string source;
         const bool read = !e.path.empty() && readTextFile(e.path, source);
         if (!read) MEALKIT_WARN("Effect '%s': %s", e.name.c_str(), e.path.empty() ? "no assets/effects file" : "cannot read the file");
-        if (!read || !mkfx::parse(source, value, &problems)) value.emitters.clear(); // draws nothing
+        if (!read || !mkfx::parse(source, value, &problems, nullptr, baseFinder(e))) value.emitters.clear(); // draws nothing
         for (const mkfx::Problem& p : problems) MEALKIT_WARN("Effect '%s' line %d: %s", e.name.c_str(), p.line, p.message.c_str());
         particles.set(e.index, value);
     }
@@ -278,8 +349,9 @@ struct Player::Impl {
         if (time < effectCheck) return;
         effectCheck = time + kTableCheckSeconds;
         for (LoadedEffect& e : effects) {
-            const std::string path = findAsset(std::string("assets/") + kEffectFolder + "/" + e.name + ".fx");
-            if (path != e.path || (path.empty() ? 0 : fileWriteTime(path)) != e.time) loadEffect(e);
+            const std::string path = effectFile(e.name);
+            const bool based = std::any_of(e.bases.begin(), e.bases.end(), [](const auto& base) { return timeOf(effectFile(base.first)) != base.second; });
+            if (path != e.path || timeOf(path) != e.time || based || (e.previewUntil > 0.0 && time >= e.previewUntil)) loadEffect(e);
         }
     }
 
@@ -292,7 +364,10 @@ struct Player::Impl {
         std::erase_if(squashes, [](const ObjectSquash& q) { return std::abs(q.value) < kSquashRest && std::abs(q.velocity) < kSquashRest; });
     }
 
-    explicit Impl(audio::Engine* a) : audio(a) {}
+    explicit Impl(audio::Engine* a) : audio(a) {
+        particles.meshes = [this](const std::string& file) { return mesh(file); };
+        setUpDrawer();
+    }
 
     void load() {
         tablePath = findAsset(std::string("assets/") + kFeedbackFile);
@@ -445,29 +520,84 @@ void Player::update(f64 dt) {
     m->pollEffects();
     if (!hitStop()) m->stepSquash(static_cast<f32>(std::min(dt, 0.1))); // squash springs also stop during hitstop
     if (!hitStop()) m->particles.step(static_cast<f32>(std::min(dt, 0.1))); // particles also stop during hitstop
+    m->reportDropped();
 }
 
 void Player::playEffect(const std::string& name, Vec3 position, f32 strength) {
     if (!name.empty()) m->particles.spawn(m->effectIndex(name), toFx(position), strength);
 }
 
-void Player::addParticles(render::DrawList& out) const {
-    if (m->particles.particles().empty()) return;
-    m->drawnScratch.clear(); // Impl is behind a pointer, so writable from a const member
-    m->particles.draw(m->drawnScratch);
-    std::vector<render::Particle>& particles = m->particleScratch;
-    particles.clear();
-    for (const mkfx::Drawn& d : m->drawnScratch) {
-        render::Particle p;
-        p.position = {d.position.x, d.position.y, d.position.z};
-        p.size = d.size;
-        p.color = d.color.value;
-        p.rotation = d.rotation;
-        p.flags = (d.blend == mkfx::Blend::Add ? render::kParticleAdditive : 0u) | render::particleSoftFlags(d.softDepth);
-        p.softness = d.softness;
-        particles.push_back(p);
+EffectHandle Player::startEffect(const std::string& name, Vec3 position, Quat rotation, f32 strength) {
+    if (name.empty()) return {};
+    const mkfx::Handle h = m->particles.play(m->effectIndex(name), toFx(position), toFx(rotation), strength);
+    return {h.index, h.id};
+}
+void Player::moveEffect(EffectHandle effect, Vec3 position) { m->particles.move(toFx(effect), toFx(position)); }
+void Player::moveEffect(EffectHandle effect, Vec3 position, Quat rotation) { m->particles.move(toFx(effect), toFx(position), toFx(rotation)); }
+void Player::placeEffect(EffectHandle effect, Vec3 position, Quat rotation) { m->particles.place(toFx(effect), toFx(position), toFx(rotation)); }
+void Player::setEffectStrength(EffectHandle effect, f32 strength) { m->particles.setStrength(toFx(effect), strength); }
+bool Player::setEffectParam(EffectHandle effect, std::string_view param, f32 value) {
+    return m->warnParam(m->particles.setParam(toFx(effect), param, value), effectAlive(effect), param);
+}
+bool Player::setEffectParam(EffectHandle effect, std::string_view param, Color value) {
+    return m->warnParam(m->particles.setParam(toFx(effect), param, mkfx::Color{value.value}), effectAlive(effect), param);
+}
+void Player::aimEffect(EffectHandle effect, Vec3 target) { m->particles.aim(toFx(effect), toFx(target)); }
+void Player::stopEffect(EffectHandle effect) { m->particles.stop(toFx(effect)); }
+void Player::removeEffect(EffectHandle effect) { m->particles.remove(toFx(effect)); }
+bool Player::effectAlive(EffectHandle effect) const { return m->particles.alive(toFx(effect)); }
+
+void Player::setEffectWorld(EffectRay ray) {
+    if (!ray) m->particles.collider = nullptr;
+    else
+        m->particles.collider = [ray = std::move(ray)](mkfx::Vec3 from, mkfx::Vec3 to, mkfx::Hit& hit) {
+            Vec3 position, normal;
+            if (!ray(fromFx(from), fromFx(to), position, normal)) return false;
+            hit = {toFx(position), toFx(normal)};
+            return true;
+        };
+}
+void Player::setEffectMeshes(EffectMesh find) {
+    m->findMesh = std::move(find);
+    m->meshes.clear();
+}
+void Player::setEffectModels(EffectModel draw) { m->drawModel = std::move(draw); }
+void Player::setEffectRenderer(render::Renderer* renderer) {
+    m->drawer.setRenderer(renderer);
+    m->renderer = renderer;
+    m->particles.gpu = renderer && renderer->gpuParticlesSupported();
+}
+void Player::setEffectView(Vec3 eye, f32 share) {
+    m->particles.setViewer(toFx(eye));
+    m->particles.setQuality(share);
+}
+bool Player::previewEffect(const std::string& name, const std::string& text, std::string& error) {
+    if (!mkfx::validEffectName(name)) {
+        error = "'" + name + "' can't name an effect";
+        return false;
     }
-    out.addParticles(particles.data(), particles.size());
+    const u32 index = m->effectIndex(name);
+    LoadedEffect& e = *std::find_if(m->effects.begin(), m->effects.end(), [&](const LoadedEffect& x) { return x.index == index; });
+    if (text.empty()) {
+        if (e.previewUntil > 0.0) m->loadEffect(e);
+        return true;
+    }
+    mkfx::Effect value;
+    std::vector<mkfx::Problem> problems;
+    if (!mkfx::parse(text, value, &problems, nullptr, Impl::baseFinder(e))) {
+        error = problems.empty() ? "not an effect" : problems[0].message;
+        return false;
+    }
+    if (!(m->particles.effect(index) == value)) m->particles.set(index, value);
+    e.previewUntil = m->time + kEffectPreviewSeconds;
+    return true;
+}
+u64 Player::droppedParticles() const { return m->particles.dropped().full; }
+
+void Player::addParticles(render::DrawList& out, const std::function<bool(Vec3, f32)>& visible) const {
+    m->drawer.bend = m->shakeScale;
+    if (visible) m->drawer.add(m->particles, out, [&](mkfx::Vec3 center, f32 radius) { return visible(fromFx(center), radius); });
+    else m->drawer.add(m->particles, out);
 }
 
 u32 Player::particleCount() const { return static_cast<u32>(m->particles.particles().size()); }
@@ -551,6 +681,15 @@ void Player::addLights(std::vector<render::PointLight>& out) const {
         light.position = l.position;
         light.range = l.range;
         light.color = l.color * (left * left * m->flashScale);
+        out.push_back(light);
+    }
+    m->lightScratch.clear();
+    m->particles.lights(m->lightScratch, kMaxParticleLights);
+    for (const mkfx::Light& l : m->lightScratch) {
+        render::PointLight light;
+        light.position = fromFx(l.position);
+        light.range = l.range;
+        light.color = linearColor(Color{l.color.value}) * (l.strength * m->flashScale);
         out.push_back(light);
     }
 }
