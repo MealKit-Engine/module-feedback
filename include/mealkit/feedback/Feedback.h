@@ -70,8 +70,11 @@ MEALKIT_STRUCT(Reaction) {
     MEALKIT_FIELD(f32, shockwaveWidth, 0.35f, "Shockwave: ring width (fraction of its radius)|showIf=shockwave>0");
 };
 
-// One particle effect = assets/effects/<name>.fx (docs/DECISIONS.md 2026-10-27 "Particles use our own runtime"). A burst of particles emitted at once:
-// view-side CPU update + instanced quads (render::Particle). Values are edited in the effects section of the editor [Feedback] panel and checked with preview
+// Particle effects are assets/effects/<name>.fx, "@format effect 2": several emitters with curves and named parameters. The format and the particle
+// update (view side, CPU) are the mkfx library (third_party/mkfx, from MkFx: mkfx/Effect.h describes the file); this module plays them as instanced
+// quads (render::Particle). MkFx edits them, and the effects section of the editor [Feedback] panel shows and changes their fields.
+//
+// The struct below and the key functions after it are one effect of format 1. Nothing here uses them any more: they stay for game code that does
 MEALKIT_STRUCT(Effect) {
     MEALKIT_FIELD(u32, count, 24, "Particles at full strength|group=Emission");
     MEALKIT_FIELD(f32, lifetime, 0.6f, "Lifetime (s)");

@@ -3,7 +3,6 @@
 #include "mealkit/editor/FieldEditor.h"
 #include "mealkit/editor/ImGuiLayer.h"
 #include "mealkit/editor/Strings.h"
-#include "mealkit/core/TextFormat.h"
 #include "mealkit/feedback/Feedback.h"
 #include "mealkit/platform/Paths.h"
 
@@ -96,18 +95,18 @@ void FeedbackPanel::loadEffect(const std::string& name) {
     std::string error;
     const std::string path = m_effectsDir + MEALKIT_SEP + name + ".fx";
     m_effectTime = fileWriteTime(path);
-    if (fileExists(path) && !reflect::loadTextFile(reflect::typeOf<feedback::Effect>(), &m_effect, path, text::kEffect, &error))
-        m_status = error;
-    reflect::TextFields now;
-    reflect::toText(reflect::typeOf<feedback::Effect>(), &m_effect, now);
-    m_effectUndo.reset(std::move(now));
+    std::string source;
+    std::vector<mkfx::Problem> problems;
+    if (fileExists(path) && readTextFile(path, source)) mkfx::parse(source, m_effect, &problems);
+    m_status.clear();
+    for (const mkfx::Problem& p : problems) m_status += name + ".fx(" + std::to_string(p.line) + "): " + p.message + "\n";
+    m_effectUndo.reset(mkfx::write(m_effect));
 }
 
 void FeedbackPanel::stepEffect(bool back) {
-    reflect::TextFields text;
+    std::string text;
     if (m_effectName.empty() || !m_effectUndo.step(back, text)) return;
-    m_effect = {};
-    reflect::fromText(reflect::typeOf<feedback::Effect>(), &m_effect, text);
+    mkfx::parse(text, m_effect);
     m_effectDirty = true;
 }
 
@@ -116,8 +115,7 @@ void FeedbackPanel::saveEffect() {
     if (m_effectName.empty()) return;
     createDirectories(m_effectsDir);
     const std::string path = m_effectsDir + MEALKIT_SEP + m_effectName + ".fx";
-    if (!reflect::saveTextFile(reflect::typeOf<feedback::Effect>(), &m_effect, path, text::kEffect,
-                               "MealKit particle effect. Edit it in the editor's [Feedback] panel."))
+    if (!writeTextFile(path, mkfx::write(m_effect))) // an effect of format 1 becomes format 2 here
         m_status = trf("Could not save %s", path.c_str());
     m_effectTime = fileWriteTime(path);
 }
@@ -129,6 +127,59 @@ void FeedbackPanel::pollFiles() {
     if (time == m_effectTime) return;
     if (time) loadEffect(std::string(m_effectName));
     else m_effectName.clear(); // renamed or deleted: an edit here would bring the old file back
+}
+
+// The fields of one emitter: numbers as sliders, curves and colors over life as the text of the file
+bool FeedbackPanel::drawEmitter(mkfx::Emitter& emitter) {
+    bool changed = false;
+    const char* group = nullptr;
+    bool open = true;
+    for (const mkfx::Field& f : mkfx::fields()) {
+        if (!matchesFieldFilter(tr(f.label)) && !matchesFieldFilter(f.key)) continue;
+        if (!group || std::strcmp(group, f.group) != 0) {
+            group = f.group;
+            open = sectionHeader(tr(group), ImGuiTreeNodeFlags_DefaultOpen);
+        }
+        if (!open) continue;
+        ImGui::PushID(f.key);
+        void* p = mkfx::at(emitter, f);
+        const std::string label = propertyRow(tr(f.label), tr(f.tooltip));
+        if (f.kind == mkfx::Kind::UInt || f.kind == mkfx::Kind::Float || f.kind == mkfx::Kind::Choice) limitNextWidth(10.0f);
+        switch (f.kind) {
+        case mkfx::Kind::UInt: {
+            int v = static_cast<int>(*static_cast<u32*>(p));
+            if (ImGui::DragInt(label.c_str(), &v, 1.0f, 0, static_cast<int>(mkfx::kMaxCount))) *static_cast<u32*>(p) = static_cast<u32>(std::max(v, 0)), changed = true;
+            break;
+        }
+        case mkfx::Kind::Float: changed |= ImGui::DragFloat(label.c_str(), static_cast<f32*>(p), (f.hi - f.lo) * 0.002f, 0.0f, 0.0f, "%.3g"); break;
+        case mkfx::Kind::Vec3: changed |= ImGui::DragFloat3(label.c_str(), &static_cast<mkfx::Vec3*>(p)->x, 0.01f, 0.0f, 0.0f, "%.2f"); break;
+        case mkfx::Kind::Choice: {
+            u32& v = *static_cast<u32*>(p);
+            if (beginCombo(label.c_str(), f.choices[std::min<size_t>(v, f.choices.size() - 1)])) {
+                for (u32 i = 0; i < f.choices.size(); ++i)
+                    if (ImGui::Selectable(f.choices[i], i == v)) v = i, changed = true;
+                ImGui::EndCombo();
+            }
+            break;
+        }
+        case mkfx::Kind::Curve:
+        case mkfx::Kind::Gradient: {
+            char text[512];
+            const std::string now = mkfx::formatValue(emitter, f);
+            const size_t length = std::min(now.size(), sizeof(text) - 1);
+            std::memcpy(text, now.data(), length);
+            text[length] = 0;
+            if (now.size() >= sizeof(text)) ImGui::TextDisabled("%s", tr("too long to edit here, use MkFx"));
+            else if (ImGui::InputText(label.c_str(), text, sizeof(text), ImGuiInputTextFlags_EnterReturnsTrue) || ImGui::IsItemDeactivatedAfterEdit()) {
+                if (mkfx::parseValue(emitter, f, text)) changed |= mkfx::formatValue(emitter, f) != now;
+                else m_status = trf("'%s' is not a value for %s", text, tr(f.label));
+            }
+            break;
+        }
+        }
+        ImGui::PopID();
+    }
+    return changed;
 }
 
 // [Effects] section: pick/create effect files, edit values, preview (the effect column of feedback rows uses this name)
@@ -164,25 +215,24 @@ void FeedbackPanel::drawEffects(feedback::Player* player, Vec3 previewAt) {
             m_effectName = name;
             m_effect = {};
             saveEffect();
-            reflect::TextFields now;
-            reflect::toText(reflect::typeOf<feedback::Effect>(), &m_effect, now);
-            m_effectUndo.reset(std::move(now));
+            m_effectUndo.reset(mkfx::write(m_effect));
         }
     }
     if (!m_effectName.empty()) {
         ImGui::TextDisabled("%s", trf("Use it in a reaction's effect column: %s", m_effectName.c_str()).c_str());
         ImGui::PushID("effect");
-        ImGui::PushItemWidth(-ImGui::GetContentRegionAvail().x * 0.5f);
-        if (drawFields(reflect::typeOf<feedback::Effect>(), &m_effect)) {
+        std::vector<mkfx::Emitter>& emitters = m_effect.emitters;
+        m_emitter = std::clamp(m_emitter, 0, std::max(static_cast<int>(emitters.size()) - 1, 0));
+        if (emitters.size() > 1 && beginCombo(propertyRow(tr("Emitter")).c_str(), emitters[static_cast<size_t>(m_emitter)].name.c_str())) {
+            for (int i = 0; i < static_cast<int>(emitters.size()); ++i)
+                if (ImGui::Selectable(emitters[static_cast<size_t>(i)].name.c_str(), i == m_emitter)) m_emitter = i;
+            ImGui::EndCombo();
+        }
+        if (!emitters.empty() && drawEmitter(emitters[static_cast<size_t>(m_emitter)])) {
             m_effectDirty = true;
             m_effectUndo.mark();
         }
-        ImGui::PopItemWidth();
-        m_effectUndo.settle(ImGui::IsAnyItemActive(), [this] {
-            reflect::TextFields now;
-            reflect::toText(reflect::typeOf<feedback::Effect>(), &m_effect, now);
-            return now;
-        });
+        m_effectUndo.settle(ImGui::IsAnyItemActive(), [this] { return mkfx::write(m_effect); });
         ImGui::PopID();
     }
 }

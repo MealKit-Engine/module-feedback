@@ -1,7 +1,6 @@
-# Particles of feedback::Player for a few effects, so that the two copies of the particle update stay alike: MealKit's module-feedback
-# (src/mealkit/feedback/Feedback.cpp) and MkFx (src/Sim.cpp). The same file is tests/data/particles.golden in both repositories.
-# When Effect or its update changes on purpose: run mealkit_tests --only feedback with MEALKIT_RECORD_PARTICLES=1 (engine local on feedback),
-# copy the file to MkFx and change Sim.cpp until mkfx_tests passes.
+# Particles of a few format 1 effects, recorded by the engine's own update of module-feedback 0.6.4: mkfx (MkFx, src/Sim.cpp) has to give the same,
+# also after an effect was converted to format 2. The same file is tests/data/particles.golden in MkFx and in module-feedback (which plays it
+# through feedback::Player). When the update changes on purpose: run mealkit_tests --only feedback with MEALKIT_RECORD_PARTICLES=1 and copy the file.
 #   case <name>            a new player; "fx <field> <value>" lines are its effect
 #   spawn <x y z> <strength>
 #   step <seconds> <times> then the particles: how many, and the first 12 as p <x y z> <size> <rotation> <#RRGGBBAA> <softness> <additive>

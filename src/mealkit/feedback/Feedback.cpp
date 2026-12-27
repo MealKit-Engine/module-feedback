@@ -10,6 +10,8 @@
 #include "mealkit/render/DrawList.h"
 #include "mealkit/render/Renderer.h"
 
+#include "mkfx/Sim.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -88,24 +90,16 @@ constexpr f32 kMaxSquash = 0.8f;         // const-ok: stretch limit; the low lim
 constexpr f32 kMinSquash = -0.6f;        // const-ok: squash limit
 constexpr f32 kSquashRest = 0.002f;      // const-ok: spring is dropped below this value and speed
 
-// One live particle (view side, outside determinism)
-struct Spark {
-    Vec3 position, velocity;
-    f32 age = 0.0f, lifetime = 1.0f;
-    f32 rotation = 0.0f, spin = 0.0f;
-    u32 effect = 0; // Player::Impl::effects index
-};
-
+// One .fx file, read once and again when it changes. Its emitters are effect `index` of Impl::particles (mkfx: the format and the update)
 struct LoadedEffect {
     std::string name, path;
     unsigned long long time = 0;
-    bool loaded = false;
-    Effect value;
-    std::vector<SizeKey> sizeKeys; // value.sizeKeys, value.colorKeys read once
-    std::vector<ColorKey> colorKeys;
+    u32 index = 0;
 };
 
-constexpr u32 kMaxSparks = render::kMaxParticlesPerFrame;
+static_assert(mkfx::kMaxParticles == render::kMaxParticlesPerFrame);
+
+mkfx::Vec3 toFx(Vec3 v) { return {v.x, v.y, v.z}; }
 
 u32 mixColor(Color a, Color b, f32 t) {
     auto ch = [&](u32 shift) {
@@ -251,30 +245,34 @@ struct Player::Impl {
     std::vector<ObjectSquash> squashes;
     u32 shakeCount = 0;
     std::vector<LoadedEffect> effects;
-    std::vector<Spark> sparks;
-    std::vector<render::Particle> particleScratch; // addParticles: reused each frame instead of a new allocation
-    Pcg32 rng{0x6d65616c6b6974ull}; // for feedback (not mixed with simulation random numbers)
+    mkfx::Simulation particles; // every live particle, with its own random numbers (not mixed with the simulation's)
+    std::vector<mkfx::Drawn> drawnScratch; // addParticles: reused each frame instead of a new allocation
+    std::vector<render::Particle> particleScratch;
+    Pcg32 rng{0x6d65616c6b6974ull}; // decal turns (not mixed with simulation random numbers)
     f64 effectCheck = 0.0;
 
     // Effect by name (read the first time). Missing files warn and become an empty effect (pollEffects reads the file when it appears)
     u32 effectIndex(const std::string& name) {
-        for (u32 i = 0; i < effects.size(); ++i)
-            if (effects[i].name == name) return i;
+        for (const LoadedEffect& e : effects)
+            if (e.name == name) return e.index;
         LoadedEffect e;
         e.name = name;
+        e.index = particles.add({});
         effects.push_back(e);
         loadEffect(effects.back());
-        return static_cast<u32>(effects.size() - 1);
+        return effects.back().index;
     }
     void loadEffect(LoadedEffect& e) {
         e.path = findAsset(std::string("assets/") + kEffectFolder + "/" + e.name + ".fx");
         e.time = e.path.empty() ? 0 : fileWriteTime(e.path);
-        e.value = Effect{};
-        std::string error;
-        e.loaded = !e.path.empty() && reflect::loadTextFile(reflect::typeOf<Effect>(), &e.value, e.path, text::kEffect, &error);
-        if (!e.loaded) MEALKIT_WARN("Effect '%s': %s", e.name.c_str(), e.path.empty() ? "no assets/effects file" : error.c_str());
-        if (!parseSizeKeys(e.value.sizeKeys, e.sizeKeys)) MEALKIT_WARN("Effect '%s': bad sizeKeys '%s' (ignored)", e.name.c_str(), e.value.sizeKeys.c_str());
-        if (!parseColorKeys(e.value.colorKeys, e.colorKeys)) MEALKIT_WARN("Effect '%s': bad colorKeys '%s' (ignored)", e.name.c_str(), e.value.colorKeys.c_str());
+        mkfx::Effect value;
+        std::vector<mkfx::Problem> problems;
+        std::string source;
+        const bool read = !e.path.empty() && readTextFile(e.path, source);
+        if (!read) MEALKIT_WARN("Effect '%s': %s", e.name.c_str(), e.path.empty() ? "no assets/effects file" : "cannot read the file");
+        if (!read || !mkfx::parse(source, value, &problems)) value.emitters.clear(); // draws nothing
+        for (const mkfx::Problem& p : problems) MEALKIT_WARN("Effect '%s' line %d: %s", e.name.c_str(), p.line, p.message.c_str());
+        particles.set(e.index, value);
     }
     void pollEffects() {
         if (time < effectCheck) return;
@@ -283,47 +281,6 @@ struct Player::Impl {
             const std::string path = findAsset(std::string("assets/") + kEffectFolder + "/" + e.name + ".fx");
             if (path != e.path || (path.empty() ? 0 : fileWriteTime(path)) != e.time) loadEffect(e);
         }
-    }
-
-    void spawn(const std::string& name, Vec3 position, f32 strength) {
-        const u32 index = effectIndex(name);
-        if (!effects[index].loaded) return;
-        const Effect& fx = effects[index].value;
-        const u32 count = static_cast<u32>(static_cast<f32>(fx.count) * std::clamp(strength, 0.0f, 1.0f) + 0.5f);
-        const f32 len = length(fx.direction);
-        const Vec3 dir = len > 1e-4f ? fx.direction * (1.0f / len) : Vec3{0, 1, 0};
-        for (u32 i = 0; i < count && sparks.size() < kMaxSparks; ++i) {
-            // Uniform point in a sphere (rejection sampling) and direction: mixes the main direction and a random direction by spread
-            Vec3 ball;
-            do {
-                ball = Vec3{rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)};
-            } while (dot(ball, ball) > 1.0f);
-            const f32 bl = length(ball);
-            const Vec3 random = bl > 1e-4f ? ball * (1.0f / bl) : dir;
-            Vec3 v = lerp(dir, random, std::clamp(fx.spread, 0.0f, 1.0f));
-            const f32 vl = length(v);
-            v = vl > 1e-4f ? v * (1.0f / vl) : random;
-            Spark s;
-            s.position = position + ball * fx.radius;
-            s.velocity = v * (fx.speed * (1.0f - std::clamp(fx.speedRandom, 0.0f, 1.0f) * rng.next01()));
-            s.lifetime = std::max(0.01f, fx.lifetime * (1.0f - std::clamp(fx.lifetimeRandom, 0.0f, 1.0f) * rng.next01()));
-            s.rotation = rng.range(0.0f, kTwoPi);
-            s.spin = fx.spin * kTwoPi * ((rng.next() & 1) ? 1.0f : -1.0f);
-            s.effect = index;
-            sparks.push_back(s);
-        }
-    }
-
-    void step(f32 dt) {
-        for (Spark& s : sparks) {
-            const Effect& fx = effects[s.effect].value;
-            s.age += dt;
-            s.velocity.y -= fx.gravity * dt;
-            s.velocity = s.velocity * std::max(0.0f, 1.0f - fx.drag * dt);
-            s.position += s.velocity * dt;
-            s.rotation += s.spin * dt;
-        }
-        std::erase_if(sparks, [](const Spark& s) { return s.age >= s.lifetime; });
     }
 
     void stepSquash(f32 dt) {
@@ -423,7 +380,7 @@ struct Player::Impl {
                               position, static_cast<f32>(shakeCount++) * 1.7f});
         if (r.flash > 0.0f && r.flashSeconds > 0.0f)
             flashes.push_back({time, r.flashSeconds, std::clamp(r.flash * strength, 0.0f, 1.0f), linearColor(r.flashColor)});
-        if (!r.effect.empty() && positioned) spawn(r.effect, position, strength);
+        if (!r.effect.empty() && positioned) particles.spawn(effectIndex(r.effect), toFx(position), strength);
         if (r.hitStop > 0.0f) hitStopUntil = std::max(hitStopUntil, time + r.hitStop);
     }
 };
@@ -487,34 +444,33 @@ void Player::update(f64 dt) {
     std::erase_if(m->objectFlashes, [&](const ObjectFlash& f) { return m->time - f.start >= f.seconds; });
     m->pollEffects();
     if (!hitStop()) m->stepSquash(static_cast<f32>(std::min(dt, 0.1))); // squash springs also stop during hitstop
-    if (!hitStop()) m->step(static_cast<f32>(std::min(dt, 0.1))); // particles also stop during hitstop
+    if (!hitStop()) m->particles.step(static_cast<f32>(std::min(dt, 0.1))); // particles also stop during hitstop
 }
 
 void Player::playEffect(const std::string& name, Vec3 position, f32 strength) {
-    if (!name.empty()) m->spawn(name, position, strength);
+    if (!name.empty()) m->particles.spawn(m->effectIndex(name), toFx(position), strength);
 }
 
 void Player::addParticles(render::DrawList& out) const {
-    if (m->sparks.empty()) return;
-    std::vector<render::Particle>& particles = m->particleScratch; // Impl is behind a pointer, so writable from a const member
+    if (m->particles.particles().empty()) return;
+    m->drawnScratch.clear(); // Impl is behind a pointer, so writable from a const member
+    m->particles.draw(m->drawnScratch);
+    std::vector<render::Particle>& particles = m->particleScratch;
     particles.clear();
-    for (const Spark& s : m->sparks) {
-        const LoadedEffect& loaded = m->effects[s.effect];
-        const Effect& fx = loaded.value;
-        const f32 t = std::clamp(s.age / s.lifetime, 0.0f, 1.0f);
+    for (const mkfx::Drawn& d : m->drawnScratch) {
         render::Particle p;
-        p.position = s.position;
-        p.size = sizeOverLife(fx, loaded.sizeKeys, t);
-        p.color = colorOverLife(fx, loaded.colorKeys, t).value;
-        p.rotation = s.rotation;
-        p.flags = (fx.additive ? render::kParticleAdditive : 0u) | render::particleSoftFlags(fx.softDepth);
-        p.softness = fx.softness;
+        p.position = {d.position.x, d.position.y, d.position.z};
+        p.size = d.size;
+        p.color = d.color.value;
+        p.rotation = d.rotation;
+        p.flags = (d.blend == mkfx::Blend::Add ? render::kParticleAdditive : 0u) | render::particleSoftFlags(d.softDepth);
+        p.softness = d.softness;
         particles.push_back(p);
     }
     out.addParticles(particles.data(), particles.size());
 }
 
-u32 Player::particleCount() const { return static_cast<u32>(m->sparks.size()); }
+u32 Player::particleCount() const { return static_cast<u32>(m->particles.particles().size()); }
 
 void Player::setDecalTextures(TextureResolver resolve) { m->resolveTexture = std::move(resolve); }
 
@@ -641,7 +597,7 @@ void Player::clear() {
     m->objectFlashes.clear();
     m->squashes.clear();
     m->hitStopUntil = 0.0;
-    m->sparks.clear();
+    m->particles.clear();
 }
 
 void Player::reload() {
