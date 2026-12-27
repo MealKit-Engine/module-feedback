@@ -34,8 +34,11 @@ private:
     void save();
     void loadEffect(const std::string& name);
     void saveEffect();
+    void pollFiles(); // rereads what another tool changed (MkFx renames an effect in game.feedback too): the next autosave would undo it
 
     std::string m_path;
+    unsigned long long m_fileTime = 0, m_effectTime = 0; // write times of game.feedback and the selected effect as last read or saved
+    f64 m_pollTimer = 0.0;
     const reflect::TypeInfo* m_eventType = nullptr;
     data::TableData m_table;
     std::string m_selectedKind;

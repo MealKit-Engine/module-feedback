@@ -23,6 +23,8 @@
 #include "mealkit/core/TextFormat.h"
 #if MEALKIT_TEST_FRONT // front end (bug reports, audio): not in the Linux/macOS headless build
 #include "mealkit/feedback/Feedback.h"
+#include "mealkit/render/DrawList.h"
+#include "mealkit/render/Renderer.h"
 #endif
 #include "mealkit/platform/Input.h"
 #include "mealkit/platform/Pack.h"
@@ -33,7 +35,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
 
 using namespace mealkit;
 
@@ -113,6 +120,107 @@ TEST_CASE(feedback, effect_keys) { // sizeKeys and colorKeys of a .fx: MkFx test
     TEST_CHECK(feedback::colorOverLife(fx, colors, 1.0f).value == fx.colorEnd.value);
     for (const char* bad : {"0.5", "0 1", "1 1", "0.5 1 0.4 1", "0.5 x", "0.5 1 0.5 2"}) TEST_CHECK(!feedback::parseSizeKeys(bad, sizes) && sizes.empty());
     TEST_CHECK(!feedback::parseColorKeys("0.5 red", colors) && colors.empty());
+}
+
+// particles.golden: numbers within 1e-4 (of their size above 1), color channels within 1, every other word the same. Returns the first line that differs
+bool sameWord(const std::string& a, const std::string& b) {
+    if (a == b) return true;
+    if (a.empty() || b.empty()) return false;
+    if (a[0] == '#' && b[0] == '#' && a.size() == b.size()) {
+        const unsigned long x = std::strtoul(a.c_str() + 1, nullptr, 16), y = std::strtoul(b.c_str() + 1, nullptr, 16);
+        for (int shift = 0; shift < 32; shift += 8)
+            if (std::abs(static_cast<int>((x >> shift) & 0xFF) - static_cast<int>((y >> shift) & 0xFF)) > 1) return false;
+        return true;
+    }
+    char* endA = nullptr;
+    char* endB = nullptr;
+    const float x = std::strtof(a.c_str(), &endA), y = std::strtof(b.c_str(), &endB);
+    return !*endA && !*endB && std::fabs(x - y) <= 1e-4f * std::max(1.0f, std::fabs(y));
+}
+
+std::string firstDifference(const std::string& got, const std::string& expected) {
+    std::istringstream a(got), b(expected);
+    std::string lineA, lineB;
+    for (int number = 1;; ++number) {
+        const bool moreA = static_cast<bool>(std::getline(a, lineA)), moreB = static_cast<bool>(std::getline(b, lineB));
+        if (!moreA && !moreB) return {};
+        std::istringstream wordsA(moreA ? lineA : ""), wordsB(moreB ? lineB : "");
+        std::string wordA, wordB;
+        for (;;) {
+            const bool oneA = static_cast<bool>(wordsA >> wordA), oneB = static_cast<bool>(wordsB >> wordB);
+            if (!oneA && !oneB) break;
+            if (oneA != oneB || !sameWord(wordA, wordB)) return "line " + std::to_string(number) + ": got '" + lineA + "', expected '" + lineB + "'";
+        }
+    }
+}
+
+// Plays the file's cases and writes it again with what this copy of the update gives
+std::string playGolden(const std::string& text) {
+    std::istringstream in(text);
+    std::string out, line;
+    std::unique_ptr<feedback::Player> player;
+    std::string name, fx;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::istringstream words(line);
+        std::string word;
+        words >> word;
+        if (word == "default" || word == "particles" || word == "p") continue; // recorded lines are made again
+        out += line + "\n";
+        if (word == "defaults") {
+            const feedback::Effect effect;
+            reflect::TextFields fields;
+            reflect::toText(reflect::typeOf<feedback::Effect>(), &effect, fields);
+            for (const auto& f : fields) out += "default " + f.first + (f.second.empty() ? "" : " " + f.second) + "\n";
+        } else if (word == "case") {
+            words >> name;
+            fx = "@format effect 1\n";
+            player = std::make_unique<feedback::Player>(); // the random numbers start again
+        } else if (word == "fx") {
+            fx += line.substr(3) + "\n";
+            writeTextFile(projectRoot() + "/assets/effects/" + name + ".fx", fx); // read at the first spawn
+        } else if (word == "spawn") {
+            Vec3 at;
+            float strength = 0.0f;
+            words >> at.x >> at.y >> at.z >> strength;
+            player->playEffect(name, at, strength);
+        } else if (word == "step") {
+            float seconds = 0.0f;
+            int times = 0;
+            words >> seconds >> times;
+            for (int i = 0; i < times; ++i) player->update(seconds);
+            render::DrawList list;
+            player->addParticles(list);
+            out += "particles " + std::to_string(list.particles().size()) + "\n";
+            for (size_t i = 0; i < list.particles().size() && i < 12; ++i) {
+                const render::Particle& d = list.particles()[i];
+                char p[200];
+                std::snprintf(p, sizeof(p), "p %.7g %.7g %.7g %.7g %.7g #%02X%02X%02X%02X %.7g %d\n", d.position.x, d.position.y, d.position.z, d.size, d.rotation, d.color & 0xFF,
+                              (d.color >> 8) & 0xFF, (d.color >> 16) & 0xFF, d.color >> 24, d.softness, (d.flags & render::kParticleAdditive) ? 1 : 0);
+                out += p;
+            }
+        }
+    }
+    return out;
+}
+
+TEST_CASE(feedback, particles_golden) { // MkFx's copy of the particle update gives the same (its tests/EffectTests.cpp, the same file)
+    const std::string path = std::string(MEALKIT_ENGINE_DIR) + "/modules/feedback/tests/data/particles.golden";
+    std::string expected;
+    TEST_CHECK(readTextFile(path, expected) && !expected.empty());
+    const std::string oldRoot = projectRoot();
+    const std::string dir = executableDirectory() + "/test_feedback";
+    createDirectories(dir + "/assets/effects");
+    setProjectRoot(dir);
+    const std::string got = playGolden(expected);
+    setProjectRoot(oldRoot);
+    if (std::getenv("MEALKIT_RECORD_PARTICLES")) {
+        TEST_CHECK(writeTextFile(path, got));
+        return;
+    }
+    const std::string different = firstDifference(got, expected);
+    if (!different.empty()) std::printf("  particles.golden %s\n", different.c_str());
+    TEST_CHECK(different.empty());
 }
 #endif
 

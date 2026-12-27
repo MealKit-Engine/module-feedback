@@ -46,6 +46,7 @@ void FeedbackPanel::load() {
     m_table = {};
     m_table.rowType = &reflect::typeOf<feedback::Reaction>();
     std::string source;
+    m_fileTime = fileWriteTime(m_path);
     if (fileExists(m_path) && readTextFile(m_path, source)) {
         std::vector<std::string> names, errors;
         std::vector<feedback::Reaction> reactions;
@@ -85,6 +86,7 @@ void FeedbackPanel::save() {
     m_status = writeTextFile(m_path, feedback::writeFeedback(text.ids, reactions)) ? trf("Saved %s", "assets\\game.feedback")
                                                                                      : trf("Could not save %s", m_path.c_str());
     m_dirty = false;
+    m_fileTime = fileWriteTime(m_path);
 }
 
 void FeedbackPanel::loadEffect(const std::string& name) {
@@ -93,6 +95,7 @@ void FeedbackPanel::loadEffect(const std::string& name) {
     m_effectDirty = false;
     std::string error;
     const std::string path = m_effectsDir + MEALKIT_SEP + name + ".fx";
+    m_effectTime = fileWriteTime(path);
     if (fileExists(path) && !reflect::loadTextFile(reflect::typeOf<feedback::Effect>(), &m_effect, path, text::kEffect, &error))
         m_status = error;
     reflect::TextFields now;
@@ -116,6 +119,16 @@ void FeedbackPanel::saveEffect() {
     if (!reflect::saveTextFile(reflect::typeOf<feedback::Effect>(), &m_effect, path, text::kEffect,
                                "MealKit particle effect. Edit it in the editor's [Feedback] panel."))
         m_status = trf("Could not save %s", path.c_str());
+    m_effectTime = fileWriteTime(path);
+}
+
+void FeedbackPanel::pollFiles() {
+    if (!m_path.empty() && !m_dirty && fileWriteTime(m_path) != m_fileTime) load();
+    if (m_effectName.empty() || m_effectDirty) return;
+    const unsigned long long time = fileWriteTime(m_effectsDir + MEALKIT_SEP + m_effectName + ".fx");
+    if (time == m_effectTime) return;
+    if (time) loadEffect(std::string(m_effectName));
+    else m_effectName.clear(); // renamed or deleted: an edit here would bring the old file back
 }
 
 // [Effects] section: pick/create effect files, edit values, preview (the effect column of feedback rows uses this name)
@@ -175,6 +188,11 @@ void FeedbackPanel::drawEffects(feedback::Player* player, Vec3 previewAt) {
 }
 
 void FeedbackPanel::update(f64 dt) {
+    m_pollTimer += dt;
+    if (m_pollTimer >= 0.5) {
+        m_pollTimer = 0.0;
+        pollFiles();
+    }
     if (m_dirty || m_effectDirty) { // while editing, save at most once every 0.3 s (the game rereads it so it shows immediately)
         m_saveTimer += dt;
         if (m_saveTimer >= 0.3) {
