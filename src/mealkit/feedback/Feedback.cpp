@@ -26,6 +26,15 @@ namespace {
 constexpr f64 kTableCheckSeconds = 0.25;
 constexpr f32 kTwoPi = 6.28318531f;
 
+// Photosensitivity guard (WCAG 2.3.1 "three flashes or below threshold"): at most this many big whole-screen flashes start in any window of this length.
+// Smaller changes than these are not a flash there (about 10 % of the brightness)
+constexpr u32 kMaxFlashes = Player::kMaxFlashesPerSecond;
+constexpr f64 kFlashWindow = 1.0;
+constexpr f32 kBigTint = 0.1f;      // const-ok: share of the picture blended away
+constexpr f32 kBigExposure = 0.14f; // const-ok: EV, a tenth brighter (or darker)
+constexpr f32 kBigBloom = 0.1f;     // const-ok: bloom intensity added
+constexpr f32 kBigLight = 0.1f;     // const-ok: luminance of an event light that reaches the camera
+
 struct Shake {
     f64 start = 0.0;
     f32 seconds = 0.0f;
@@ -241,6 +250,11 @@ struct Player::Impl {
     f64 hitStopUntil = 0.0;
     f32 shakeScale = 1.0f, flashScale = 1.0f; // accessibility (player settings)
     bool hitStopEnabled = true;
+    std::vector<f64> flashStarts; // big whole-screen flashes of the last second (clear() keeps them: the eyes saw them)
+    u64 limitedFlashes = 0;
+    f64 flashReport = 0.0;
+    Vec3 eye;
+    bool hasEye = false;
     std::vector<Shake> shakes;
     std::vector<Flash> flashes;
     std::vector<EventLight> lights;
@@ -392,8 +406,36 @@ struct Player::Impl {
         }
     }
 
+    // Whether a big whole-screen flash may start now. What starts at one moment is one flash: rows of one event, events of one frame
+    bool admitFlash() {
+        if (!flashStarts.empty() && flashStarts.back() == time) return true;
+        std::erase_if(flashStarts, [&](f64 start) { return time - start >= kFlashWindow; });
+        if (flashStarts.size() >= kMaxFlashes) {
+            ++limitedFlashes;
+            if (time >= flashReport) { // said, not silent: a designer looks for the flash that didn't come
+                flashReport = time + kDropReportSeconds;
+                MEALKIT_WARN("Feedback: more than %u whole-screen flashes in a second, the rest are left out (photosensitivity guard)", kMaxFlashes);
+            }
+            return false;
+        }
+        flashStarts.push_back(time);
+        return true;
+    }
+    // A light whose range holds the camera lights most of what is seen (an explosion around the player, a muzzle flash in first person)
+    bool lightsScreen(const Reaction& r, f32 strength, bool positioned, Vec3 position) const {
+        if (r.light <= 0.0f || r.lightSeconds <= 0.0f || !positioned || !hasEye || length(position + r.lightOffset - eye) >= r.lightRange) return false;
+        const Vec3 c = linearColor(r.lightColor) * (r.light * strength * flashScale);
+        return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z >= kBigLight; // Rec.709
+    }
+
     void fire(const Reaction& r, f32 strength, bool positioned, Vec3 position, f32 rawStrength, const u32* target = nullptr) {
-        if (r.light > 0.0f && r.lightSeconds > 0.0f && positioned) {
+        // The guard: past the limit the screen parts of the row are skipped, everything else plays
+        const f32 seen = strength * flashScale;
+        const bool screenLight = lightsScreen(r, strength, positioned, position);
+        const bool big = screenLight || (r.flashSeconds > 0.0f && r.flash * seen >= kBigTint) ||
+                         (r.kickSeconds > 0.0f && (std::abs(r.exposureKick * seen) >= kBigExposure || std::abs(r.bloomKick * seen) >= kBigBloom));
+        const bool screenAllowed = !big || admitFlash();
+        if (r.light > 0.0f && r.lightSeconds > 0.0f && positioned && (screenAllowed || !screenLight)) {
             if (lights.size() >= kMaxEventLights) lights.erase(lights.begin());
             lights.push_back({time, r.lightSeconds, r.lightRange, position + r.lightOffset, linearColor(r.lightColor) * (r.light * strength)});
         }
@@ -422,7 +464,7 @@ struct Player::Impl {
             d.image = r.decal;
             decals.push_back(std::move(d));
         }
-        if ((r.bloomKick != 0.0f || r.exposureKick != 0.0f) && r.kickSeconds > 0.0f)
+        if (screenAllowed && (r.bloomKick != 0.0f || r.exposureKick != 0.0f) && r.kickSeconds > 0.0f)
             kicks.push_back({time, r.kickSeconds, r.bloomKick * strength, r.exposureKick * strength});
         if (r.hitFlash > 0.0f && r.hitFlashSeconds > 0.0f && target)
             objectFlashes.push_back({time, r.hitFlashSeconds, std::clamp(r.hitFlash * strength, 0.0f, 1.0f), *target});
@@ -453,7 +495,7 @@ struct Player::Impl {
         if (r.shake > 0.0f && r.shakeSeconds > 0.0f)
             shakes.push_back({time, r.shakeSeconds, r.shake * strength, r.shakeFrequency, r.shakeRange, positioned,
                               position, static_cast<f32>(shakeCount++) * 1.7f});
-        if (r.flash > 0.0f && r.flashSeconds > 0.0f)
+        if (screenAllowed && r.flash > 0.0f && r.flashSeconds > 0.0f)
             flashes.push_back({time, r.flashSeconds, std::clamp(r.flash * strength, 0.0f, 1.0f), linearColor(r.flashColor)});
         if (!r.effect.empty() && positioned) particles.spawn(effectIndex(r.effect), toFx(position), strength);
         if (r.hitStop > 0.0f) hitStopUntil = std::max(hitStopUntil, time + r.hitStop);
@@ -568,6 +610,8 @@ void Player::setEffectRenderer(render::Renderer* renderer) {
     m->particles.gpu = renderer && renderer->gpuParticlesSupported();
 }
 void Player::setEffectView(Vec3 eye, f32 share) {
+    m->eye = eye;
+    m->hasEye = true;
     m->particles.setViewer(toFx(eye));
     m->particles.setQuality(share);
 }
@@ -717,6 +761,8 @@ f32 Player::objectSquash(u32 id) const {
         if (q.id == id) return q.value * m->flashScale;
     return 0.0f;
 }
+
+u64 Player::limitedFlashes() const { return m->limitedFlashes; }
 
 bool Player::hitStop() const { return m->hitStopEnabled && m->time < m->hitStopUntil; }
 
