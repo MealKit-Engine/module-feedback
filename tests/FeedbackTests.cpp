@@ -102,6 +102,84 @@ TEST_CASE(feedback, object_squash) { // game.feedback `squash` fields: a damped 
     TEST_CHECK(player.objectSquash(7) == 0.0f);
 }
 
+TEST_CASE(feedback, flash_guard) { // at most three big whole-screen flashes start in any second, whatever the rows ask for
+    const std::string oldRoot = projectRoot();
+    const std::string dir = executableDirectory() + "/test_flash_guard";
+    createDirectories(dir + "/assets");
+    setProjectRoot(dir);
+    TEST_CHECK(writeTextFile(dir + "/assets/game.feedback",
+                             "@format feedback 1\n\nreaction Flash\n  flash 0.5\n  flashSeconds 0.04\n  shake 1\n\nreaction Small\n  flash 0.05\n  flashSeconds 0.04\n"
+                             "\nreaction Kick\n  exposureKick -1\n  kickSeconds 0.04\n\nreaction Light\n  light 2\n  lightRange 5\n  lightSeconds 0.04\n"));
+    const auto tint = [](const feedback::Player& p) {
+        Vec3 color;
+        f32 amount = 0.0f;
+        p.screenTint(color, amount);
+        return amount;
+    };
+    const auto kick = [](const feedback::Player& p) {
+        f32 bloom = 0.0f, exposure = 0.0f;
+        p.postKick(bloom, exposure);
+        return exposure;
+    };
+    const auto lit = [](const feedback::Player& p) {
+        std::vector<render::PointLight> lights;
+        p.addLights(lights);
+        return lights.size();
+    };
+    {
+        // Ten a second for three seconds: each flash is over before the next, and no window of a second holds more than three
+        feedback::Player player;
+        std::vector<int> starts;
+        for (int frame = 0; frame < 180; ++frame) {
+            player.update(1.0 / 60.0);
+            if (frame % 6 != 0) continue;
+            player.play("Flash", {});
+            if (tint(player) > 0.0f) starts.push_back(frame);
+            TEST_CHECK(length(player.cameraShake({})) > 0.0f); // the rest of the row plays
+        }
+        TEST_CHECK(starts.size() == 9 && player.limitedFlashes() == 21);
+        for (size_t i = 3; i < starts.size(); ++i) TEST_CHECK(starts[i] - starts[i - 3] >= 60);
+    }
+    {
+        // One moment is one flash, kinds count together, small ones don't count and are never held back
+        feedback::Player player;
+        player.update(1.0 / 60.0);
+        for (int i = 0; i < 5; ++i) player.play("Flash", {});
+        for (int i = 0; i < 2; ++i) player.update(0.1), player.play("Kick", {});
+        TEST_CHECK(player.limitedFlashes() == 0 && kick(player) < 0.0f);
+        player.update(0.1);
+        player.play("Kick", {});
+        TEST_CHECK(player.limitedFlashes() == 1 && kick(player) == 0.0f);
+        player.clear(); // stopping play doesn't reset the count
+        player.play("Flash", {});
+        TEST_CHECK(player.limitedFlashes() == 2 && tint(player) == 0.0f);
+        player.play("Small", {});
+        TEST_CHECK(player.limitedFlashes() == 2 && tint(player) > 0.0f);
+    }
+    {
+        // A light counts when its range holds the camera. Turned down far enough, nothing is big any more
+        feedback::Player player;
+        player.setEffectView({0.0f, 1.0f, 0.0f});
+        for (int i = 0; i < 6; ++i) {
+            player.update(0.1);
+            player.play("Light", {0.0f, 0.0f, 20.0f});
+            TEST_CHECK(lit(player) == 1);
+        }
+        TEST_CHECK(player.limitedFlashes() == 0);
+        for (int i = 0; i < 6; ++i) {
+            player.update(0.1);
+            player.play("Light", {0.0f, 0.0f, 2.0f});
+            TEST_CHECK(lit(player) == (i < 3 ? 1u : 0u));
+        }
+        TEST_CHECK(player.limitedFlashes() == 3);
+        player.setAccessibility(1.0f, 0.1f, true);
+        player.update(0.1);
+        player.play("Flash", {});
+        TEST_CHECK(player.limitedFlashes() == 3 && tint(player) > 0.0f && tint(player) < 0.1f);
+    }
+    setProjectRoot(oldRoot);
+}
+
 TEST_CASE(feedback, effect_keys) { // sizeKeys and colorKeys of a .fx: MkFx tests the same numbers (tests/EffectTests.cpp overLife)
     feedback::Effect fx;
     fx.sizeStart = 0.2f;

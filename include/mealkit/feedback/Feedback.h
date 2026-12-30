@@ -181,7 +181,8 @@ public:
     // `gpu yes` emitters. Null (and without this call): particles without their shader, all moved here. It has to outlive the player, or be set to
     // null before it goes. Not while a frame is being drawn
     void setEffectRenderer(render::Renderer* renderer);
-    // Fewer particles far from the camera (`reach` of an effect) and at the lower graphics presets (share 0..1 of the counts). For what is born next
+    // Fewer particles far from the camera (`reach` of an effect) and at the lower graphics presets (share 0..1 of the counts). For what is born next.
+    // The flash guard (kMaxFlashesPerSecond) takes the camera from here too
     void setEffectView(Vec3 eye, f32 share = 1.0f);
     // An effect as a tool has it, not saved yet (the text of a .fx file): shown instead of the file for kEffectPreviewSeconds, so a tool that is gone
     // leaves nothing behind; ask again to go on. Empty text: back to the file now. False with the reason when it can't be read
@@ -225,8 +226,15 @@ public:
     // During hitstop (freezes game view clocks/interpolation/effects. The simulation continues)
     bool hitStop() const;
     void clear(); // clears ongoing shake/flash/hitstop (when stopping play)
-    // Accessibility (player settings): shake/flash scale 0..1, hitstop on/off. The table stays the same; only results are multiplied
+    // Accessibility (player settings): shake/flash scale 0..1, hitstop on/off. The table stays the same; only results are multiplied.
+    // flashScale is the "Flashing lights" setting: screen flash, bloom and exposure kicks, event lights, lights of particles, object flash and squash
     void setAccessibility(f32 shakeScale, f32 flashScale, bool hitStop);
+    // Photosensitivity guard, always on: at most this many big whole-screen flashes start in any second (WCAG 2.3.1). Counted: `flash`, `exposureKick`
+    // and `bloomKick` that change the brightness by about a tenth or more after the flash scale, and an event light whose range holds the camera
+    // (setEffectView). Rows past the limit skip those parts; their sound, shake, particles and object flash play. Not seen by it: lights of particles,
+    // and what a game draws itself
+    static constexpr u32 kMaxFlashesPerSecond = 3;
+    u64 limitedFlashes() const; // flashes left out so far (also logged, at most every few seconds)
 
     void reload(); // reread the file now (after the editor saves)
     const std::vector<std::string>& rowIds() const;
