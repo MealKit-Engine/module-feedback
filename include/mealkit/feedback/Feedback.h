@@ -53,7 +53,9 @@ MEALKIT_STRUCT(Reaction) {
     MEALKIT_FIELD(f32, kickSeconds, 0.2f, "Bloom and exposure kick time (s)");
     MEALKIT_FIELD(f32, hitFlash, 0.0f, "Object flash at full strength (0 to 1)|group=Object hit");
     MEALKIT_FIELD(f32, hitFlashSeconds, 0.1f, "Object flash time (s)|showIf=hitFlash>0");
-    MEALKIT_FIELD(std::string, targetFrom, "player", "Event field with the id of the object hit flash and squash act on");
+    MEALKIT_FIELD(f32, emissivePulse, 0.0f, "Object glow pulse at full strength (0 to 1)");
+    MEALKIT_FIELD(f32, emissivePulseSeconds, 0.4f, "Object glow pulse time (s)|showIf=emissivePulse>0");
+    MEALKIT_FIELD(std::string, targetFrom, "player", "Event field with the id of the object hit flash, glow pulse and squash act on");
     MEALKIT_FIELD(f32, squash, 0.0f, "Object squash kick at full strength (negative squashes, positive stretches)");
     MEALKIT_FIELD(f32, squashFrequency, 5.0f, "Squash spring frequency (Hz)|showIf=squash");
     MEALKIT_FIELD(f32, squashDamping, 0.3f, "Squash spring damping (1 is no wobble)|showIf=squash");
@@ -220,6 +222,9 @@ public:
     void postKick(f32& bloom, f32& exposure) const;
     // Flash amount 0..1 of an id from the row's targetFrom field. View code passes it to render::instanceFlash when drawing that object
     f32 objectFlash(u32 id) const;
+    // Glow 0..1 of an id from the row's targetFrom field: rises fast and fades. View code passes it to render::instanceGlow when drawing that object.
+    // Already scaled by the flash setting
+    f32 objectGlow(u32 id) const;
     // Squash of an id from the row's targetFrom field: a damped spring kicked by `squash`. Height scale is 1 + value; view code keeps the volume
     // (width = 1/sqrt(height), see squashScale) and multiplies it into the object's scale. Already scaled by the flash setting
     f32 objectSquash(u32 id) const;
@@ -227,7 +232,7 @@ public:
     bool hitStop() const;
     void clear(); // clears ongoing shake/flash/hitstop (when stopping play)
     // Accessibility (player settings): shake/flash scale 0..1, hitstop on/off. The table stays the same; only results are multiplied.
-    // flashScale is the "Flashing lights" setting: screen flash, bloom and exposure kicks, event lights, lights of particles, object flash and squash
+    // flashScale is the "Flashing lights" setting: screen flash, bloom and exposure kicks, event lights, lights of particles, object flash, glow and squash
     void setAccessibility(f32 shakeScale, f32 flashScale, bool hitStop);
     // Photosensitivity guard, always on: at most this many big whole-screen flashes start in any second (WCAG 2.3.1). Counted: `flash`, `exposureKick`
     // and `bloomKick` that change the brightness by about a tenth or more after the flash scale, and an event light whose range holds the camera
