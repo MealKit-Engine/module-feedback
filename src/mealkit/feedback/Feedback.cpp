@@ -85,6 +85,8 @@ struct PostKick {
     f32 bloom = 0.0f, exposure = 0.0f;
 };
 
+constexpr f32 kGlowRise = 0.15f; // share of an object glow pulse spent lighting up
+
 struct ObjectFlash {
     f64 start = 0.0;
     f32 seconds = 0.0f;
@@ -265,6 +267,7 @@ struct Player::Impl {
     std::vector<render::Decal> decalScratch; // addDecals: reused each frame
     std::vector<PostKick> kicks;
     std::vector<ObjectFlash> objectFlashes;
+    std::vector<ObjectFlash> objectGlows; // the same record, another curve (objectGlow)
     std::vector<ObjectSquash> squashes;
     u32 shakeCount = 0;
     std::vector<LoadedEffect> effects;
@@ -468,6 +471,8 @@ struct Player::Impl {
             kicks.push_back({time, r.kickSeconds, r.bloomKick * strength, r.exposureKick * strength});
         if (r.hitFlash > 0.0f && r.hitFlashSeconds > 0.0f && target)
             objectFlashes.push_back({time, r.hitFlashSeconds, std::clamp(r.hitFlash * strength, 0.0f, 1.0f), *target});
+        if (r.emissivePulse > 0.0f && r.emissivePulseSeconds > 0.0f && target)
+            objectGlows.push_back({time, r.emissivePulseSeconds, std::clamp(r.emissivePulse * strength, 0.0f, 1.0f), *target});
         if (r.squash != 0.0f && target) {
             auto it = std::find_if(squashes.begin(), squashes.end(), [&](const ObjectSquash& q) { return q.id == *target; });
             if (it == squashes.end()) {
@@ -559,6 +564,7 @@ void Player::update(f64 dt) {
     std::erase_if(m->shocks, [&](const ShockMark& s) { return m->time - s.start >= s.seconds; });
     std::erase_if(m->kicks, [&](const PostKick& k) { return m->time - k.start >= k.seconds; });
     std::erase_if(m->objectFlashes, [&](const ObjectFlash& f) { return m->time - f.start >= f.seconds; });
+    std::erase_if(m->objectGlows, [&](const ObjectFlash& f) { return m->time - f.start >= f.seconds; });
     m->pollEffects();
     if (!hitStop()) m->stepSquash(static_cast<f32>(std::min(dt, 0.1))); // squash springs also stop during hitstop
     if (!hitStop()) m->particles.step(static_cast<f32>(std::min(dt, 0.1))); // particles also stop during hitstop
@@ -756,6 +762,17 @@ f32 Player::objectFlash(u32 id) const {
     return amount * m->flashScale;
 }
 
+f32 Player::objectGlow(u32 id) const {
+    f32 amount = 0.0f;
+    for (const ObjectFlash& f : m->objectGlows) {
+        if (f.id != id) continue;
+        const f32 t = static_cast<f32>((m->time - f.start) / f.seconds);
+        const f32 rise = std::min(t / kGlowRise, 1.0f), fall = 1.0f - std::max(t - kGlowRise, 0.0f) / (1.0f - kGlowRise);
+        amount = std::max(amount, f.amount * std::clamp(std::min(rise, fall), 0.0f, 1.0f));
+    }
+    return amount * m->flashScale;
+}
+
 f32 Player::objectSquash(u32 id) const {
     for (const ObjectSquash& q : m->squashes)
         if (q.id == id) return q.value * m->flashScale;
@@ -780,6 +797,7 @@ void Player::clear() {
     m->shocks.clear();
     m->kicks.clear();
     m->objectFlashes.clear();
+    m->objectGlows.clear();
     m->squashes.clear();
     m->hitStopUntil = 0.0;
     m->particles.clear();
