@@ -140,6 +140,63 @@ TEST_CASE(feedback, listener) { // setListener hears every tick event with its k
     TEST_CHECK(heard.size() == 2);
 }
 
+// `rumble` rows: the strongest of what runs, for the player the event names, scaled by the player's setting, over when its time is
+MEALKIT_STRUCT(FbHitEvent) {
+    MEALKIT_FIELD(FbTestKind, kind, FbTestKind::Bump, "kind");
+    MEALKIT_FIELD(i32, player, -1, "player");
+    MEALKIT_FIELD(f32, strength, 1.0f, "strength");
+    MEALKIT_FIELD(i32, attacker, -1, "attacker");
+};
+
+TEST_CASE(feedback, gamepad_rumble) {
+    const std::string oldRoot = projectRoot();
+    const std::string dir = executableDirectory() + "/test_rumble";
+    createDirectories(dir + "/assets");
+    setProjectRoot(dir);
+    TEST_CHECK(writeTextFile(dir + "/assets/game.feedback",
+                             "@format feedback 1\nreaction Bump\n  rumble 0.8\n  rumbleSeconds 0.5\n  strengthFrom strength\n"
+                             "reaction Bump.light\n  rumbleHigh 0.4\n  rumbleSeconds 2\n  rumbleFrom attacker\n"));
+    feedback::Player player;
+    TEST_CHECK(player.usesRumble());
+    TEST_CHECK(player.rumble(0).low == 0.0f);
+
+    FbHitEvent hit;
+    hit.player = 1;
+    hit.strength = 0.5f;
+    hit.attacker = 2;
+    player.trigger(hit, 0);
+    TEST_CHECK(std::abs(player.rumble(1).low - 0.4f) < 0.001f);
+    TEST_CHECK(player.rumble(1).high == 0.0f);
+    TEST_CHECK(std::abs(player.rumble(2).high - 0.4f) < 0.001f); // rumbleFrom: the attacker, at the event's full strength (its row has no strengthFrom)
+    TEST_CHECK(player.rumble(2).low == 0.0f);
+    TEST_CHECK(player.rumble(0).low == 0.0f);
+    player.update(0.25);
+    TEST_CHECK(player.rumble(1).low > 0.0f);
+    player.update(0.0); // time stands still (paused): the pads too
+    TEST_CHECK(player.rumble(1).low == 0.0f);
+    player.update(0.3); // 0.55 s: the short one is over, the long one goes on
+    TEST_CHECK(player.rumble(1).low == 0.0f);
+    TEST_CHECK(player.rumble(2).high > 0.0f);
+
+    player.setRumbleScale(0.5f);
+    TEST_CHECK(std::abs(player.rumble(2).high - 0.2f) < 0.001f);
+    player.setRumbleScale(0.0f); // off
+    TEST_CHECK(player.rumble(2).high == 0.0f);
+    player.setRumbleScale(1.0f);
+    player.clear();
+    TEST_CHECK(player.rumble(2).high == 0.0f);
+
+    hit.player = -1; // an event about nobody (a rule's emit without a player), and a row played by name: every pad
+    hit.strength = 1.0f;
+    player.trigger(hit, 0);
+    TEST_CHECK(player.rumble(0).low > 0.0f);
+    TEST_CHECK(player.rumble(3).low > 0.0f);
+    player.clear();
+    player.play("Bump", {});
+    TEST_CHECK(player.rumble(3).low > 0.0f);
+    setProjectRoot(oldRoot); // after the updates above: they read the table again from the project folder
+}
+
 TEST_CASE(feedback, object_squash) { // game.feedback `squash` fields: a damped spring per target id, view side only
     feedback::Player player;
     TEST_CHECK(player.objectSquash(7) == 0.0f);

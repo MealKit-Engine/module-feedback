@@ -53,6 +53,14 @@ struct Flash {
     Vec3 color; // linear
 };
 
+struct Motors {
+    f64 start = 0.0;
+    f32 seconds = 0.0f;
+    f32 low = 0.0f, high = 0.0f;
+    i32 player = -1; // -1: every pad on this PC
+};
+constexpr size_t kMaxRumbles = 64; // const-ok: more than this running at once is one long rumble anyway
+
 struct EventLight {
     f64 start = 0.0;
     f32 seconds = 0.0f;
@@ -252,6 +260,9 @@ struct Player::Impl {
     f64 hitStopUntil = 0.0;
     f32 shakeScale = 1.0f, flashScale = 1.0f; // accessibility (player settings)
     bool hitStopEnabled = true;
+    std::vector<Motors> rumbles;
+    f32 rumbleScale = 1.0f; // player setting
+    bool still = false;     // the last update passed no time
     std::vector<f64> flashStarts; // big whole-screen flashes of the last second (clear() keeps them: the eyes saw them)
     u64 limitedFlashes = 0;
     f64 flashReport = 0.0;
@@ -506,6 +517,15 @@ struct Player::Impl {
         if (!r.effect.empty() && positioned) particles.spawn(effectIndex(r.effect), toFx(position), strength);
         if (r.hitStop > 0.0f) hitStopUntil = std::max(hitStopUntil, time + r.hitStop);
     }
+
+    // player: whose pad (-1: everyone's)
+    void shakePads(const Reaction& r, f32 strength, i32 player) {
+        const auto level = [&](f32 v) { return v > 0.0f ? std::min(v * strength, 1.0f) : 0.0f; };
+        const f32 low = level(r.rumble), high = level(r.rumbleHigh);
+        if ((low <= 0.0f && high <= 0.0f) || !(r.rumbleSeconds > 0.0f)) return;
+        if (rumbles.size() >= kMaxRumbles) rumbles.erase(rumbles.begin());
+        rumbles.push_back({time, r.rumbleSeconds, low, high, player});
+    }
 };
 
 Player::Player(audio::Engine& audio) : m(new Impl(&audio)) { m->load(); }
@@ -543,6 +563,11 @@ void Player::trigger(reflect::View event, u8 localPlayer) {
         const bool hasTarget = readFloat(event, r.targetFrom, targetValue);
         const u32 target = static_cast<u32>(targetValue);
         m->fire(r, strength, positioned, position, raw, hasTarget ? &target : nullptr);
+        if (r.rumble > 0.0f || r.rumbleHigh > 0.0f) {
+            f32 who = -1.0f;
+            if (r.rumbleFrom != "all") readFloat(event, r.rumbleFrom.empty() ? std::string("player") : r.rumbleFrom, who);
+            m->shakePads(r, strength, who >= 0.0f && who < 255.0f ? static_cast<i32>(who) : -1);
+        }
     }
 }
 
@@ -553,11 +578,14 @@ void Player::play(const std::string& kind, Vec3 position) {
     if (row == kNoRow) return;
     const Reaction& r = m->table[row];
     m->fire(r, 1.0f, !r.positionFrom.empty(), position, r.strengthFull);
+    m->shakePads(r, 1.0f, -1);
 }
 
 void Player::update(f64 dt) {
     m->time += dt;
+    m->still = !(dt > 0.0);
     m->poll();
+    std::erase_if(m->rumbles, [&](const Motors& r) { return m->time - r.start >= r.seconds; });
     std::erase_if(m->shakes, [&](const Shake& s) { return m->time - s.start >= s.seconds; });
     std::erase_if(m->flashes, [&](const Flash& f) { return m->time - f.start >= f.seconds; });
     std::erase_if(m->lights, [&](const EventLight& l) { return m->time - l.start >= l.seconds; });
@@ -782,6 +810,25 @@ f32 Player::objectSquash(u32 id) const {
 
 u64 Player::limitedFlashes() const { return m->limitedFlashes; }
 
+Player::Rumble Player::rumble(u8 player) const {
+    Rumble out;
+    if (m->still) return out;
+    for (const Motors& r : m->rumbles) {
+        if ((r.player >= 0 && r.player != static_cast<i32>(player)) || m->time - r.start >= r.seconds) continue;
+        out.low = std::max(out.low, r.low);
+        out.high = std::max(out.high, r.high);
+    }
+    out.low *= m->rumbleScale;
+    out.high *= m->rumbleScale;
+    return out;
+}
+
+bool Player::usesRumble() const {
+    return std::any_of(m->table.begin(), m->table.end(), [](const Reaction& r) { return r.rumble > 0.0f || r.rumbleHigh > 0.0f; });
+}
+
+void Player::setRumbleScale(f32 scale) { m->rumbleScale = std::clamp(scale, 0.0f, 1.0f); }
+
 bool Player::hitStop() const { return m->hitStopEnabled && m->time < m->hitStopUntil; }
 
 void Player::setAccessibility(f32 shakeScale, f32 flashScale, bool hitStop) {
@@ -800,6 +847,7 @@ void Player::clear() {
     m->objectFlashes.clear();
     m->objectGlows.clear();
     m->squashes.clear();
+    m->rumbles.clear();
     m->hitStopUntil = 0.0;
     m->particles.clear();
 }
