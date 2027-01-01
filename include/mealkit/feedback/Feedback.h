@@ -71,6 +71,10 @@ MEALKIT_STRUCT(Reaction) {
     MEALKIT_FIELD(f32, shockwaveRadius, 6.0f, "Shockwave: radius the ring grows to (m)|showIf=shockwave>0");
     MEALKIT_FIELD(f32, shockwaveSeconds, 0.6f, "Shockwave: time to grow and fade (s)|showIf=shockwave>0");
     MEALKIT_FIELD(f32, shockwaveWidth, 0.35f, "Shockwave: ring width (fraction of its radius)|showIf=shockwave>0");
+    MEALKIT_FIELD(f32, rumble, 0.0f, "Gamepad rumble at full strength, the heavy motor (0 to 1)|group=Gamepad");
+    MEALKIT_FIELD(f32, rumbleHigh, 0.0f, "Gamepad rumble at full strength, the light motor (0 to 1)");
+    MEALKIT_FIELD(f32, rumbleSeconds, 0.2f, "Gamepad rumble time (s)");
+    MEALKIT_FIELD(std::string, rumbleFrom, {}, "Event field with the player whose gamepad rumbles (empty is player, all is every gamepad on this PC)");
 };
 
 // Particle effects are assets/effects/<name>.fx, "@format effect 2": several emitters with curves and named parameters. The format and the particle
@@ -221,6 +225,16 @@ public:
     void addLights(std::vector<render::PointLight>& out) const;
     // Bloom and exposure kicks to add to the frame's post values (the engine does this)
     void postKick(f32& bloom, f32& exposure) const;
+    // Gamepad rumble (rows with `rumble` or `rumbleHigh`): what a local player's pad should do now, 0..1 for the heavy and the light motor, the strongest
+    // of the running ones, times the player's setting (setRumbleScale). The engine passes it to the pad every frame (platform Gamepads::rumble).
+    // A rumble belongs to the player number its row's rumbleFrom field names, or to everyone when the event has none (or a negative one, or rumbleFrom
+    // is `all`, or it was started with play()). Nothing while time stands still (the last update had dt 0). View side, like everything here
+    struct Rumble {
+        f32 low = 0.0f, high = 0.0f;
+    };
+    Rumble rumble(u8 player) const;
+    bool usesRumble() const; // some row rumbles: the settings screen then offers to turn it off
+    void setRumbleScale(f32 scale); // the player's setting, 0 (off) to 1
     // Flash amount 0..1 of an id from the row's targetFrom field. View code passes it to render::instanceFlash when drawing that object
     f32 objectFlash(u32 id) const;
     // Glow 0..1 of an id from the row's targetFrom field: rises fast and fades. View code passes it to render::instanceGlow when drawing that object.
