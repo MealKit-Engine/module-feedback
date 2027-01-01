@@ -485,6 +485,7 @@ struct Player::Impl {
             it->velocity = std::clamp(it->velocity + r.squash * strength, -kMaxSquashVelocity, kMaxSquashVelocity);
         }
 #if MEALKIT_HAS_AUDIO
+        if (!r.globalParam.empty() && audio) audio->setGlobalParam(r.globalParam, rawStrength); // before the sound, which may read it
         if (!r.sound.empty() && audio) {
             if (positioned) {
                 if (r.soundParam.empty()) audio->play(r.sound, position);

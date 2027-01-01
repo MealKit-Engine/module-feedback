@@ -22,6 +22,7 @@
 #include "mealkit/core/Reflect.h"
 #include "mealkit/core/TextFormat.h"
 #if MEALKIT_TEST_FRONT // front end (bug reports, audio): not in the Linux/macOS headless build
+#include "mealkit/audio/Audio.h"
 #include "mealkit/feedback/Feedback.h"
 #include "mealkit/render/DrawList.h"
 #include "mealkit/render/Renderer.h"
@@ -56,6 +57,73 @@ MEALKIT_STRUCT(FbTestEvent) {
     MEALKIT_FIELD(FbTestKind, kind, FbTestKind::Bump, "kind");
     MEALKIT_FIELD(u32, id, 0, "id");
 };
+
+#if MEALKIT_TEST_FRONT
+// `globalParam`: the field's value becomes a global sound parameter, which the curves of a bus go by. Read from what the mixer mixes
+MEALKIT_STRUCT(FbHealthEvent) {
+    MEALKIT_FIELD(FbTestKind, kind, FbTestKind::Bump, "kind");
+    MEALKIT_FIELD(u32, player, 0, "player");
+    MEALKIT_FIELD(f32, strength, 0.0f, "strength");
+};
+
+TEST_CASE(feedback, global_param) {
+    const std::string oldRoot = projectRoot();
+    const std::string dir = executableDirectory() + "/test_global_param";
+    createDirectories(dir + "/assets/sounds");
+    std::string wav; // a square wave: mono, 16 bit, 48 kHz
+    const auto put = [&](u32 v, int bytes) {
+        for (int i = 0; i < bytes; ++i) wav += static_cast<char>((v >> (8 * i)) & 0xFF);
+    };
+    constexpr u32 kFrames = 48000;
+    wav += "RIFF";
+    put(36 + kFrames * 2, 4);
+    wav += "WAVEfmt ";
+    put(16, 4), put(1, 2), put(1, 2), put(48000, 4), put(96000, 4), put(2, 2), put(16, 2);
+    wav += "data";
+    put(kFrames * 2, 4);
+    for (u32 i = 0; i < kFrames; ++i) put((i / 50) % 2 ? 8000 : 0xFFFFu & static_cast<u32>(-8000), 2);
+    TEST_CHECK(writeTextFile(dir + "/assets/sounds/tone.wav", wav));
+    TEST_CHECK(writeTextFile(dir + "/assets/sounds.events",
+                             "@format audio-events 3\n\nmixbus sfx\nparameter health\nhealth.max 100\nhealth.default 100\ncurve health volume 0:0.25 100:1\n\n"
+                             "event tone\nclips sounds/tone.wav\nloop true\nspatial false\n"));
+    TEST_CHECK(writeTextFile(dir + "/assets/game.feedback",
+                             "@format feedback 1\nreaction Bump\n  players local\n  globalParam health\n  strengthFrom strength\n"));
+    setProjectRoot(dir);
+    audio::Engine audio;
+    audio::EngineDesc desc;
+    desc.noDevice = true;
+    TEST_CHECK(audio.init(desc));
+    feedback::Player player(audio);
+    audio.play2D("tone");
+    std::vector<f32> out(480 * audio.channels());
+    const auto level = [&] { // of the last 10 ms of 300
+        f32 peak = 0.0f;
+        for (int i = 0; i < 30; ++i) {
+            audio.update(0.01);
+            audio.render(out.data(), 480);
+        }
+        for (const f32 v : out) peak = std::max(peak, std::abs(v));
+        return peak;
+    };
+    const f32 full = level();
+    TEST_CHECK(full > 0.2f);
+    FbHealthEvent hurt;
+    hurt.strength = 0.0f;
+    player.trigger(hurt, 0);
+    TEST_CHECK(std::abs(level() - full * 0.25f) < 0.005f);
+    hurt.strength = 50.0f;
+    player.trigger(hurt, 0);
+    TEST_CHECK(std::abs(level() - full * 0.625f) < 0.005f);
+    hurt.player = 1; // another player's: this PC doesn't hear it
+    hurt.strength = 0.0f;
+    player.trigger(hurt, 0);
+    TEST_CHECK(std::abs(level() - full * 0.625f) < 0.005f);
+    audio.resetMatch(); // the match is over: the mix of the defaults again
+    TEST_CHECK(std::abs(level() - full) < 0.005f);
+    setProjectRoot(oldRoot);
+}
+
+#endif
 
 TEST_CASE(feedback, listener) { // setListener hears every tick event with its kind name and player, matching row or not
     feedback::Player player;
