@@ -164,6 +164,7 @@ bool FeedbackPanel::drawEmitter(mkfx::Emitter& emitter) {
         }
         case mkfx::Kind::Text:
         case mkfx::Kind::Bursts:
+        case mkfx::Kind::Colliders:
         case mkfx::Kind::Curve:
         case mkfx::Kind::Gradient: {
             char text[512];
