@@ -179,6 +179,11 @@ bool FeedbackPanel::drawEmitter(mkfx::Emitter& emitter) {
             }
             break;
         }
+        case mkfx::Kind::Graph: { // made in MkFx, saved as it is here
+            const size_t nodes = static_cast<const mkfx::Graph*>(p)->nodes.size();
+            ImGui::TextDisabled("%s", nodes ? trf("%d nodes, edit them in MkFx", static_cast<int>(nodes)).c_str() : tr("none, make one in MkFx"));
+            break;
+        }
         }
         ImGui::PopID();
     }
